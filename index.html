@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Echo heart reading</title>
+<meta name="robots" content="noindex">
+<meta name="description" content="A phone tool that measures heart rate and heart rate variability with sound echoes. It plays a near-ultrasonic signal from the speaker, listens to the echo from the chest with the microphone, and shows heart rate, RMSSD, SDNN, a beat waveform and a signal quality verdict. Sessions can be saved, reopened and compared with a chest strap. Deep red instrument panel over a plain page. Contactless sonar pulse and HRV research prototype.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#1c0b11);--ink:light-dark(#2a0d16,#f8e9ec);--soft:light-dark(#6d4a54,#cfa9b2);--band:light-dark(#7d1431,#5c0e24);--on:#fff;--onsoft:#f6cfd6;--hot:#ffb38a;--zone:light-dark(#fbeef0,#2b121a);--line:light-dark(#e6c9cf,#55303b);--act:light-dark(#7d1431,#ffb38a);--actink:light-dark(#fff,#2a0d16)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(32px,6vw,46px);line-height:1.05;margin:0;font-weight:700;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:24px;line-height:1.15;margin:0 0 12px;font-weight:700;letter-spacing:-.01em}
+h3{font-size:16px;margin:0 0 4px}
+p{margin:0 0 12px;max-width:66ch}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+.band{background:var(--band);color:var(--on);padding:28px 0 26px}
+.band p{color:var(--onsoft)}
+.top{display:grid;grid-template-columns:minmax(0,1fr);gap:18px}
+.stage{position:relative;height:clamp(210px,36vh,300px)}
+.stage svg,.stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.live{display:flex;align-items:baseline;gap:10px;font-variant-numeric:tabular-nums}
+.live b{font-size:64px;line-height:1;font-weight:600}
+button,select,input,textarea{font:inherit;color:inherit}
+button{min-height:48px;padding:10px 22px;border-radius:10px;border:1.5px solid var(--act);background:none;color:var(--act);font-weight:600;cursor:pointer}
+button.main{background:var(--hot);border-color:var(--hot);color:#2a0d16;font-size:18px;padding:14px 30px}
+button.fill{background:var(--act);color:var(--actink)}
+button:disabled{opacity:.5;cursor:default}
+button:active:not(:disabled){translate:0 1px}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+.go{display:flex;flex-wrap:wrap;gap:14px 20px;align-items:center}
+.go label{color:var(--onsoft);display:flex;gap:8px;align-items:center}
+.band select{background:#0000;border:1.5px solid var(--onsoft);color:var(--on);border-radius:10px;min-height:48px;padding:0 10px}.band option{color:#2a0d16;background:#fff}
+.bar{height:6px;border-radius:3px;background:#ffffff33;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--hot)}
+section{padding:34px 0;border-bottom:1px solid var(--line)}
+.nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 24px;margin:18px 0 24px}
+.nums b{display:block;font-size:38px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums}
+.nums .big b{font-size:60px}.nums small{font-size:14px;color:var(--soft)}
+.chart{width:100%;height:170px;display:block;margin:6px 0 22px}
+.note{background:var(--zone);border-radius:12px;padding:16px 18px;margin:0 0 18px}.note p:last-child{margin:0}
+.cols{display:grid;gap:26px 40px;grid-template-columns:minmax(0,1fr)}
+.field{display:grid;gap:4px;margin:0 0 14px;font-weight:500}
+.field input,.field textarea,.field select{background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;min-height:48px;width:100%;font-weight:400}
+.field small,.soft{color:var(--soft);font-weight:400;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+ol{margin:0;padding-left:22px}li{margin:0 0 8px;max-width:62ch}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 18px;margin:12px 0 0;font-size:14px}dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+[hidden]{display:none!important}
+@media(min-width:800px){.top{grid-template-columns:minmax(0,5fr) minmax(0,6fr);align-items:center;gap:40px}.nums{grid-template-columns:1.5fr repeat(4,1fr)}.cols{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:no-preference){.wave{animation:w 2.4s linear infinite}.wave:nth-of-type(2){animation-delay:.8s}.wave:nth-of-type(3){animation-delay:1.6s}@keyframes w{0%{opacity:0;translate:-26px 0}30%{opacity:1}100%{opacity:0;translate:60px 0}}}
+</style>
+</head>
+<body>
+<div class="band"><div class="wrap top">
+  <div>
+    <h1>Echo heart reading</h1>
+    <p style="margin-top:12px" id="lead">Prop the phone upright 15 to 30 cm from your chest, screen facing you. Sit back, breathe normally and stay still.</p>
+    <div class="live" id="live" hidden><b id="liveHr">--</b><span id="liveNote">beats per minute, settling</span></div>
+    <p id="status" role="status" aria-live="polite" style="min-height:3.1em;color:var(--on);font-weight:500"></p>
+    <div class="bar" id="barBox" hidden style="margin-bottom:16px"><i id="bar"></i></div>
+    <div class="go">
+      <button class="main" id="start">Start reading</button>
+      <label>Length <select id="len"><option value="30">30 s</option><option value="60">1 min</option><option value="120" selected>2 min</option><option value="300">5 min</option></select></label>
+    </div>
+  </div>
+  <div class="stage">
+    <svg id="scene" viewBox="0 0 480 300" role="img" aria-label="Phone propped on a table, sending sound to a seated person's chest 15 to 30 centimetres away">
+      <path d="M0 250H480" stroke="#f6cfd6" stroke-width="2"/>
+      <path d="M52 250l26-62 8 62z" fill="#a83a55"/>
+      <rect x="82" y="112" width="20" height="138" rx="6" fill="#fff" transform="rotate(-6 92 250)"/>
+      <g fill="none" stroke="#ffb38a" stroke-width="5" stroke-linecap="round"><path class="wave" d="M136 138q20 34 0 68"/><path class="wave" d="M160 126q28 46 0 92"/><path class="wave" d="M184 114q36 58 0 116"/></g>
+      <path d="M330 250c-22-30-44-54-42-88 2-32 22-46 50-52l6-22c-22-10-30-28-26-48 5-24 24-34 46-32 28 2 42 22 38 48-3 18-10 28-18 36l4 20c36 10 56 44 60 138z" fill="#f6cfd6"/>
+      <path d="M326 164c-7-11-24-5-20 8 3 9 12 15 20 21 8-6 17-12 20-21 4-13-13-19-20-8z" fill="#c21f4b"/>
+      <path d="M112 268H288M112 262v12M288 262v12" stroke="#ffb38a" stroke-width="2"/>
+      <text x="200" y="291" text-anchor="middle" fill="#fff" font-size="17" font-weight="600" font-family="Figtree,sans-serif">15 to 30 cm</text>
+    </svg>
+    <canvas id="scope" hidden></canvas>
+  </div>
+</div></div>
+
+<main class="wrap">
+<section id="result" hidden aria-labelledby="rh">
+  <h2 id="rh" tabindex="-1">Result</h2>
+  <div class="note" id="verdict"></div>
+  <div class="nums" id="nums"></div>
+  <div id="charts">
+    <h3>Heartbeat motion of the chest</h3><p class="soft" id="waveNote"></p><svg class="chart" id="wave" role="img" aria-label="Chest heartbeat waveform with detected beats"></svg>
+    <h3>Time between beats</h3><p class="soft">Each dot is one interval in milliseconds. Hollow dots were not trusted and are left out of the numbers.</p><svg class="chart" id="tacho" role="img" aria-label="Beat interval chart"></svg>
+  </div>
+  <details><summary>Signal details</summary><dl id="details"></dl></details>
+</section>
+
+<section id="saveBox" hidden>
+  <div class="cols">
+    <div>
+      <h2>Compare with a reference</h2>
+      <p>Wear a chest strap or ECG during the reading, then paste its beat intervals here. The clocks do not need to match.</p>
+      <label class="field" for="refRR">Reference beat intervals<textarea id="refRR" rows="4" placeholder="812&#10;798&#10;825"></textarea><small>Milliseconds, one per line. Rows from a CSV work too: the last number is used.</small></label>
+      <label class="field" for="refHr">Or only an average heart rate<input id="refHr" type="number" inputmode="decimal" min="30" max="220" placeholder="72"></label>
+      <button id="compare">Compare</button>
+      <div id="cmp" role="status" style="margin-top:14px"></div>
+    </div>
+    <div>
+      <h2>Save for AI training</h2>
+      <p>One ZIP per session: the raw echo recording (WAV) and a JSON file with every beat, the settings, the quality scores and your reference.</p>
+      <label class="field" for="subj">Person code<input id="subj" maxlength="40" placeholder="P01" autocomplete="off"><small>Use a code, not a name.</small></label>
+      <label class="field" for="notes">Notes<input id="notes" maxlength="300" placeholder="Phone model, distance, clothing"></label>
+      <div class="row"><button class="fill" id="share" hidden>Send recording</button><button id="save">Save session</button></div>
+      <p id="saveMsg" role="status" class="soft" style="margin-top:10px"></p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="cols">
+    <div>
+      <h2>Getting a clean reading</h2>
+      <ol>
+        <li>Set media volume to about 80% and turn off Bluetooth audio and silent mode.</li>
+        <li>Prop the phone on something solid. Do not hold it: hand tremor is larger than a heartbeat.</li>
+        <li>Aim it at the middle of your chest, with one thin layer of clothing.</li>
+        <li>Lean back against a chair, do not talk, and keep fans and other people out of the way.</li>
+        <li>Keep this page open and the screen on.</li>
+      </ol>
+    </div>
+    <div>
+      <h2>Settings and old recordings</h2>
+      <label class="field" for="bandSel">Sound band<select id="bandSel"><option value="auto">Automatic</option><option value="hi">17.5 to 21 kHz, silent for most adults</option><option value="lo">15 to 18.5 kHz, faintly audible</option></select></label>
+      <label class="field" for="side">Speaker<select id="side"><option value="both">Both channels</option><option value="left">Left channel only</option><option value="right">Right channel only</option></select><small>If the signal is weak, try each one: phones place their speakers differently.</small></label>
+      <label class="field" for="open">Open a saved session (ZIP or WAV)<input id="open" type="file" accept=".zip,.wav,audio/wav"></label>
+    </div>
+  </div>
+</section>
+
+<section style="border:0">
+  <div class="note"><p><strong>Research prototype, not a medical device.</strong> Do not use it to diagnose, monitor or treat anything. Accuracy on real people has not been established yet: so far the method has been tested on simulated echoes.</p>
+  <p>Speech is filtered out before anything is recorded, and audio stays on this phone unless you save or send it. Children and pets may hear the sound; keep the speaker away from ears.</p></div>
+</section>
+</main>
+
+<script src="echo-core.js"></script>
+<script src="session-file.js"></script>
+<script>
+{
+const $ = i => document.getElementById(i), el = (t, x, c) => { const e = document.createElement(t); if (x != null) e.textContent = x; if (c) e.className = c; return e; };
+const BANDS = { hi: [17500, 21000], lo: [15000, 18500] };
+const sleep = ms => new Promise(r => setTimeout(r, ms)), num = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '\u2013';
+let run = null, last = null, dl = null;
+if (window.claude && claude.use) claude.use('downloads').then(d => { dl = d; }).catch(() => {});
+
+// ---------- analysis worker, with a main-thread fallback ----------
+let worker = null, jobId = 0; const jobs = new Map();
+const settle = (id, f) => { const j = jobs.get(id); if (j) { jobs.delete(id); clearTimeout(j.t); f(j); } };
+function dropWorker() { if (worker) worker.terminate(); worker = false; for (const [id, j] of [...jobs]) settle(id, () => { try { j.ok(local(j.args)); } catch (e) { j.no(e); } }); }
+const local = a => EchoCore.analyze(a.audio, EchoCore.makeProbe(a.probe), a.options);
+function analyse(audio, probe, options) {
+  const args = { audio, probe, options };
+  if (worker === null) { try { worker = new Worker('worker.js'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
+  if (!worker) return sleep(30).then(() => local(args));
+  return new Promise((ok, no) => { const id = ++jobId; jobs.set(id, { ok, no, args, t: setTimeout(dropWorker, 90000) }); worker.postMessage({ id, ...args }); });
+}
+
+// ---------- audio ----------
+const say = t => { $('status').textContent = t; };
+class Stop extends Error {}
+async function openAudio() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Stop('This browser gives web pages no microphone access. Open the link in Chrome on Android or Safari on iPhone.');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: { ideal: 1 } } }); }
+  catch (e) {
+    if (e.name === 'NotAllowedError') throw new Stop('The microphone is blocked. If you just allowed it, tap Start again. Otherwise allow it in the browser settings, and open the link in Chrome or Safari itself, not inside WhatsApp, Instagram or another app.');
+    if (e.name === 'NotFoundError') throw new Stop('No microphone was found on this device.');
+    throw new Stop('The microphone could not start (' + e.name + '). Close other apps that use it and try again.');
+  }
+  // Created after the microphone opens: iPhones may change sample rate at that point
+  const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
+  const a = { stream, ctx, chunks: [], count: 0, level: null, src: null };
+  try {
+    if (ctx.state !== 'running') await Promise.race([ctx.resume(), sleep(1500)]);
+    if (ctx.state !== 'running') { say('Tap the button once more to start the sound.'); $('start').textContent = 'Continue'; $('start').disabled = false; await new Promise(r => { run.tap = r; }); $('start').textContent = 'Stop'; await ctx.resume(); }
+    if (ctx.sampleRate < 44100) throw new Stop('This phone is recording at ' + ctx.sampleRate + ' Hz, too low for ultrasound. Disconnect Bluetooth audio and try again.');
+    const mic = ctx.createMediaStreamSource(stream); let node = mic;
+    // Steep high-pass: speech and room sound never reach the recording
+    for (const Q of [0.51, 0.60, 0.90, 2.56]) { const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 12500; f.Q.value = 20 * Math.log10(Q); node.connect(f); node = f; }
+    const push = b => { a.chunks.push(b); a.count += b.length; };
+    try { await ctx.audioWorklet.addModule('recorder-worklet.js'); a.rec = new AudioWorkletNode(ctx, 'echo-recorder', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' }); a.rec.port.onmessage = e => push(e.data); a.path = 'worklet'; }
+    catch (e) { a.rec = ctx.createScriptProcessor(4096, 1, 1); a.rec.onaudioprocess = e => push(new Float32Array(e.inputBuffer.getChannelData(0))); a.path = 'script'; }
+    const mute = ctx.createGain(); mute.gain.value = 0; node.connect(a.rec); a.rec.connect(mute); mute.connect(ctx.destination);
+    const tr = stream.getAudioTracks()[0]; a.track = tr; a.settings = tr.getSettings ? tr.getSettings() : {}; tr.onended = () => { if (run) run.abort = 'The microphone was taken by another app or a call.'; };
+    return a;
+  } catch (e) { closeAudio(a); throw e; }
+}
+function closeAudio(a) { try { stopProbe(a); } catch (e) {} a.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); if (a.ctx.state !== 'closed') a.ctx.close().catch(() => {}); }
+function playProbe(a, band, level, side) {
+  stopProbe(a);
+  const cfg = { fs: a.ctx.sampleRate, f1: band[0], f2: band[1], level }, p = EchoCore.makeProbe(cfg), n = p.N * 64, b = a.ctx.createBuffer(2, n, p.fs);
+  for (let c = 0; c < 2; c++) { if ((side === 'left' && c) || (side === 'right' && !c)) continue; const d = b.getChannelData(c); for (let i = 0; i < n; i++) d[i] = p.period[i % p.N]; }
+  a.src = a.ctx.createBufferSource(); a.src.buffer = b; a.src.loop = true; a.gain = a.ctx.createGain(); a.gain.gain.setValueAtTime(0, a.ctx.currentTime); a.gain.gain.linearRampToValueAtTime(1, a.ctx.currentTime + 0.15); // no click
+  a.src.connect(a.gain); a.gain.connect(a.ctx.destination); a.src.start(); return cfg;
+}
+function stopProbe(a) { if (!a.src) return; const s = a.src, t = a.ctx.currentTime; a.src = null; a.gain.gain.cancelScheduledValues(t); a.gain.gain.setValueAtTime(1, t); a.gain.gain.linearRampToValueAtTime(0, t + 0.05); s.stop(t + 0.06); }
+function take(a, from, to) { const x = new Float32Array(Math.max(0, to - from)); let o = 0; for (const c of a.chunks) { if (o + c.length > from && o < to) { const s = Math.max(0, from - o), e = Math.min(c.length, to - o); x.set(c.subarray(s, e), o + s - from); } o += c.length; } return x; }
+async function gather(a, sec) { // waits for samples, not for the clock
+  const from = a.count, need = Math.round(sec * a.ctx.sampleRate), t0 = performance.now();
+  while (a.count - from < need) { check(); if (performance.now() - t0 > sec * 1000 + 5000) throw new Stop('The microphone stopped sending sound. Close other audio apps and try again.'); await sleep(60); }
+  return [from, from + need];
+}
+function check() { if (run && run.abort) throw new Stop(run.abort); }
+
+/** Finds a band and level that this phone can really play and hear. */
+async function tune(a, choice, side) {
+  const tries = choice === 'auto' ? ['hi', 'lo'] : [choice]; let best = null;
+  for (const name of tries) {
+    let level = 0.8;
+    for (let k = 0; k < 3; k++) {
+      const cfg = playProbe(a, BANDS[name], level, side); await gather(a, 0.8);
+      const [f, t] = await gather(a, 1.5), F = EchoCore.channelFrames(take(a, f, t), EchoCore.makeProbe(cfg)), q = EchoCore.linkQuality(F, EchoCore.makeProbe(cfg));
+      if ((F.clip > 0.0005 || F.peak > 0.97) && k < 2) { level *= 0.45; continue; }
+      const c = { cfg, name, snr: q.snrDb, tones: q.usableTones, clip: F.clip };
+      if (!best || c.snr > best.snr + 6) best = c; break;
+    }
+    if (best && best.snr >= 25 && best.tones >= 20) break;
+  }
+  if (!best || !(best.snr >= 15) || best.tones < 10) throw new Stop('The microphone barely hears the test sound' + (best && best.snr > 0 ? ' (' + num(best.snr) + ' dB, 15 needed)' : '') + '. Raise media volume to 80%, turn off Bluetooth, uncover the speaker, or try another speaker channel under Settings.');
+  playProbe(a, BANDS[best.name], best.cfg.level, side); return best;
+}
+
+async function measure() {
+  const sec = +$('len').value, me = run = { abort: null }; let a = null, lock = null;
+  $('start').textContent = 'Stop'; $('len').disabled = true; $('result').hidden = $('saveBox').hidden = true; say('Opening the microphone\u2026');
+  const hid = () => { if (document.hidden) me.abort = 'The reading stopped because the page went to the background.'; };
+  document.addEventListener('visibilitychange', hid);
+  try {
+    a = me.audio = await openAudio(); check();
+    try { lock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    say('Testing the speaker and microphone\u2026');
+    const link = await tune(a, $('bandSel').value, $('side').value);
+    for (let s = 5; s > 0; s--) { say('Sound check passed. Settle and stay still, starting in ' + s + '\u2026'); await sleep(1000); check(); }
+    const fs = a.ctx.sampleRate, from = a.count, need = sec * fs, when = new Date();
+    $('scene').style.display = 'none'; $('scope').hidden = $('live').hidden = $('barBox').hidden = false; $('liveHr').textContent = '--'; $('liveNote').textContent = 'beats per minute, settling'; say('Reading. Breathe normally and stay still.');
+    let busy = false, next = from + 12 * fs, seen = a.count, tSeen = performance.now(); scope(null);
+    while (a.count - from < need) {
+      check(); if (a.count > seen) { seen = a.count; tSeen = performance.now(); } else if (performance.now() - tSeen > 5000) throw new Stop('The microphone stopped sending sound. Close other audio apps and try again.');
+      $('bar').style.width = 100 * (a.count - from) / need + '%';
+      if (!busy && a.count >= next && need - (a.count - from) > 4 * fs) {
+        busy = true; const to = a.count;
+        analyse(take(a, Math.max(from, to - 20 * fs), to), link.cfg).then(r => { if (run !== me) return; scope(r); if (r.hrOk) { $('liveHr').textContent = num(r.hr); $('liveNote').textContent = 'beats per minute, live estimate'; } else { $('liveNote').textContent = r.reasons.includes('too-far') ? 'no chest in range, move closer' : 'beats per minute, looking for a clear heartbeat'; } }).catch(() => {}).finally(() => { busy = false; next = a.count + 3 * fs; });
+      }
+      await sleep(100);
+    }
+    const audio = take(a, from, from + need), info = { recordedAt: when.toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: $('side').value };
+    closeAudio(a); a = null; say('Finding each heartbeat\u2026');
+    const res = await analyse(audio, link.cfg); check(); last = { audio, info, res, compare: null }; show();
+  } catch (e) { say(e instanceof Stop ? e.message : 'Something went wrong: ' + e.message); if (!(e instanceof Stop)) console.error(e); }
+  finally {
+    if (a) closeAudio(a); if (lock) lock.release().catch(() => {}); document.removeEventListener('visibilitychange', hid); run = null;
+    $('start').textContent = last ? 'Read again' : 'Start reading'; $('start').disabled = $('len').disabled = false; $('scene').style.display = ''; $('scope').hidden = $('live').hidden = $('barBox').hidden = true; $('bar').style.width = 0;
+  }
+}
+$('start').onclick = () => { if (!run) return measure(); if (run.tap) { const f = run.tap; run.tap = null; return f(); } run.abort = 'Reading stopped.'; };
+
+// ---------- drawing ----------
+function scope(r) {
+  const c = $('scope'), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio || 1; c.width = w * d; c.height = h * d; const g = c.getContext('2d'); g.scale(d, d); g.lineJoin = 'round';
+  g.strokeStyle = '#ffffff44'; g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke(); if (!r || !r.waveform) return;
+  const n = Math.min(r.waveform.length, Math.round(8 * r.frameRate)), o = r.waveform.length - n; let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(r.waveform[o + i]));
+  g.strokeStyle = '#ffb38a'; g.lineWidth = 3; g.beginPath(); for (let i = 0; i < n; i++) g.lineTo(i / n * w, h / 2 - r.waveform[o + i] / mx * h * 0.42); g.stroke();
+}
+const NS = 'http://www.w3.org/2000/svg', sv = (p, t, a, x) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (x != null) e.textContent = x; p.append(e); return e; };
+function drawCharts() {
+  if (!last || !last.res.beats.length) return; const r = last.res;
+  { const s = $('wave'), W = s.clientWidth, H = 170; if (!W) return; s.replaceChildren(); s.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const n = Math.min(r.waveform.length, Math.round(12 * r.frameRate)), t0 = Math.max(0, Math.floor((r.waveform.length - n) / 2)), a = r.waveform; let mx = 1e-9; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(a[t0 + i]));
+    const X = f => (f - t0) / n * W, off = 512 / last.info.probe.fs;
+    r.beats.forEach(b => { const f = (b.t - off) * r.frameRate; if (f < t0 || f > t0 + n) return; sv(s, 'line', { x1: X(f), x2: X(f), y1: 6, y2: 146, stroke: 'var(--line)', 'stroke-width': 2, 'stroke-dasharray': b.q < 0.5 ? '4 5' : 'none' }); });
+    let d = ''; for (let i = 0; i < n; i++) d += (i ? 'L' : 'M') + (i / n * W).toFixed(1) + ' ' + (76 - a[t0 + i] / mx * 66).toFixed(1); sv(s, 'path', { d, fill: 'none', stroke: 'var(--act)', 'stroke-width': 2, 'stroke-linejoin': 'round' });
+    for (let q = 0; q <= 12; q += 4) sv(s, 'text', { x: q / 12 * W, y: 166, fill: 'var(--soft)', 'font-size': 13, 'text-anchor': q ? (q === 12 ? 'end' : 'middle') : 'start' }, Math.round(t0 / r.frameRate + q) + ' s');
+    $('waveNote').textContent = '12 seconds from the middle of the recording. Vertical lines mark detected beats; dashed ones are uncertain.'; }
+  { const s = $('tacho'), W = s.clientWidth, H = 170; s.replaceChildren(); s.setAttribute('viewBox', `0 0 ${W} ${H}`); const v = r.ibi, lo = Math.floor(EchoCore.quantile(v, 0.02) / 100) * 100 - 50, hi = Math.ceil(EchoCore.quantile(v, 0.98) / 100) * 100 + 50, T = r.duration;
+    const X = t => 48 + t / T * (W - 56), Y = m => 8 + (hi - Math.max(lo, Math.min(hi, m))) / (hi - lo) * 130;
+    for (const m of [lo + 50, Math.round((lo + hi) / 100) * 50, hi - 50]) { sv(s, 'line', { x1: 48, x2: W, y1: Y(m), y2: Y(m), stroke: 'var(--line)' }); sv(s, 'text', { x: 40, y: Y(m) + 4, fill: 'var(--soft)', 'font-size': 13, 'text-anchor': 'end' }, m); }
+    let d = '', pen = false; v.forEach((m, i) => { const x = X(r.beats[i + 1].t).toFixed(1), y = Y(m).toFixed(1); if (r.ibiOk[i]) { d += (pen ? 'L' : 'M') + x + ' ' + y; pen = true; } else pen = false; }); sv(s, 'path', { d, fill: 'none', stroke: 'var(--act)', 'stroke-width': 1.5, opacity: 0.5 });
+    v.forEach((m, i) => sv(s, 'circle', { cx: X(r.beats[i + 1].t), cy: Y(m), r: 3, fill: r.ibiOk[i] ? 'var(--act)' : 'var(--bg)', stroke: 'var(--act)' }));
+    sv(s, 'text', { x: 48, y: 164, fill: 'var(--soft)', 'font-size': 13 }, '0 s'); sv(s, 'text', { x: W, y: 164, fill: 'var(--soft)', 'font-size': 13, 'text-anchor': 'end' }, Math.round(T) + ' s'); }
+}
+const WHY = {
+  'too-short': 'The recording is too short. Record at least 30 seconds.', 'no-probe': 'The microphone did not hear the test sound clearly. Raise the volume or change the speaker channel.',
+  'too-far': 'Nothing was moving within reach of the phone. Move it to 15 to 30 cm from your chest.', 'no-motion': 'No chest movement rose above the noise. Move closer and raise the volume.',
+  'no-rhythm': 'No repeating heartbeat was found. Aim at the middle of the chest and stay still.', 'weak-heartbeat': 'The heartbeat was too faint to trust. Move a little closer, wear one thin layer, lean back and stay still.',
+  'machine-rhythm': 'The rhythm is too regular to be a heart. Check for a fan or another moving object nearby.', 'few-beats': 'Heart rate is usable. HRV needs at least 40 clean beats, so record for 1 minute or longer.',
+  'hrv-quality': 'Heart rate is usable, but too many beats were unclear for a reliable HRV. Stay stiller or move closer.' };
+function show() {
+  const r = last.res, H = r.hrv || {}; $('result').hidden = $('saveBox').hidden = false; say(r.hrOk ? 'Done. Your result is below.' : 'No reliable reading this time. See why below.');
+  $('verdict').replaceChildren(el('p', r.hrvOk ? 'Clear signal. Heart rate and HRV both passed the quality checks.' : (WHY[r.reasons[0]] || 'No reliable reading.')));
+  const shown = [['big', r.hrOk ? num(r.hr) : '\u2013', 'Heart rate, beats per minute'], ['', r.hrvOk ? num(H.rmssd) : '\u2013', 'RMSSD, ms'], ['', r.hrvOk ? num(H.sdnn) : '\u2013', 'SDNN, ms'], ['', r.hrvOk ? num(H.pnn50) + '%' : '\u2013', 'pNN50'], ['', r.hrOk && Number.isFinite(r.breathing) ? num(r.breathing) : '\u2013', 'Breaths per minute']];
+  $('nums').replaceChildren(...shown.map(([c, v, t]) => { const d = el('div', null, c); d.append(el('b', v), el('small', t)); return d; }));
+  $('charts').hidden = !r.beats.length; const P = last.info.probe, D = [['Sound link', num(r.link && r.link.snrDb) + ' dB above noise'], ['Chest distance', r.range ? 'about ' + num(r.range * 100) + ' cm' : '\u2013'], ['Rhythm score', num(r.score, 2) + ' (0.70 needed, 0.75 for HRV)'], ['Beat match', num(r.beatQ, 2)], ['Trusted intervals', r.ibiOk.length ? r.ibiOk.filter(Boolean).length + ' of ' + r.ibiOk.length : '\u2013'], ['Timing noise', num(r.jitterMs, 1) + ' ms per beat, removed from HRV'], ['HRV before correction', 'RMSSD ' + num(H.rmssdRaw) + ' ms, SDNN ' + num(H.sdnnRaw) + ' ms'], ['Audio gaps repaired', num(r.glitches)], ['Clock drift', num(r.driftPpm, 1) + ' ppm'], ['Sound band', num(P.f1 / 1000, 1) + ' to ' + num(P.f2 / 1000, 1) + ' kHz at ' + P.fs + ' Hz'], ['Microphone processing', last.info.track ? ['echoCancellation', 'noiseSuppression', 'autoGainControl'].map(k => k + ' ' + (last.info.track[k] === undefined ? 'unknown' : last.info.track[k] ? 'ON' : 'off')).join(', ') : '\u2013']];
+  $('details').replaceChildren(...D.flatMap(([a, b]) => [el('dt', a), el('dd', b)])); $('cmp').replaceChildren(); $('saveMsg').textContent = ''; $('save').hidden = !!(window.claude && claude.use && !dl); drawCharts(); $('rh').focus({ preventScroll: true }); $('result').scrollIntoView({ block: 'start' });
+}
+new ResizeObserver(() => requestAnimationFrame(drawCharts)).observe($('charts'));
+
+// ---------- reference, save, open ----------
+$('compare').onclick = () => {
+  if (!last) return; const r = last.res, rr = SessionFile.parseIntervals($('refRR').value), hr = parseFloat($('refHr').value), out = []; last.compare = null;
+  if (rr.length) {
+    const c = rr.length >= 10 && r.ibi.length >= 10 ? EchoCore.compareIbi(r.ibi, r.ibiOk, rr) : null;
+    if (!c) out.push('The two beat lists could not be lined up. Check that both cover the same minutes and that there are at least 10 intervals.');
+    else { const { pairs, ...s } = c; last.compare = { ...s, referenceIbiMs: rr }; out.push(`Matched ${c.matched} beats. Median error per beat ${num(c.medianAbsMs, 1)} ms, 90% within ${num(c.p90AbsMs, 1)} ms.`, `Heart rate: phone ${num(r.hr, 1)}, reference ${num(c.ref.hr, 1)}. RMSSD: phone ${num(r.hrv.rmssd)} ms, reference ${num(c.ref.rmssd)} ms. SDNN: phone ${num(r.hrv.sdnn)} ms, reference ${num(c.ref.sdnn)} ms.`); if (!r.hrvOk) out.push('This reading did not pass the HRV quality check, so expect larger errors.'); }
+  } else if (hr >= 30 && hr <= 220) { last.compare = { referenceHr: hr, hrError: r.hr - hr }; out.push(`Phone ${num(r.hr, 1)}, reference ${num(hr, 1)}: difference ${num(Math.abs(r.hr - hr), 1)} beats per minute.` + (r.hrOk ? '' : ' This reading did not pass the quality check.')); }
+  else out.push('Paste beat intervals or enter an average heart rate first.');
+  $('cmp').replaceChildren(...out.map(t => el('p', t)));
+};
+function sessionBlob() {
+  const r = last.res, { waveform, motion, template, link, ...rest } = r, code = ($('subj').value.trim() || 'session').replace(/[^\w-]+/g, '_'), d = new Date(last.info.recordedAt || Date.now()), p = n => String(n).padStart(2, '0');
+  const name = `${code}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`, rd = (a, k) => Array.from(a || [], v => +v.toFixed(k));
+  const json = { schema: 'echo-heart-session/1', person: $('subj').value.trim(), notes: $('notes').value.trim(), ...last.info, engine: r.version, summary: { hrAccepted: r.hrOk, hrvAccepted: r.hrvOk, hr: r.hr, ...r.hrv }, reference: last.compare || { rawText: $('refRR').value.trim() || null, averageHr: parseFloat($('refHr').value) || null }, analysis: { ...rest, link }, signals: { rateHz: r.frameRate, firstSampleTimeS: 512 / last.info.probe.fs, heartWaveform: rd(waveform, 4), chestMotionMm: rd(motion, 5) } };
+  return { name, blob: SessionFile.zip([{ name: name + '.wav', data: SessionFile.wavEncode(last.audio, last.info.probe.fs, last.info) }, { name: name + '.json', data: new TextEncoder().encode(JSON.stringify(json)) }]) };
+}
+$('save').onclick = async () => {
+  if (!last) return; const m = $('saveMsg');
+  try { const { name, blob } = sessionBlob(); if (dl) { m.textContent = 'Saving\u2026'; await dl.save({ filename: name + '.zip', data: blob }); } else { const a = el('a'); a.href = URL.createObjectURL(blob); a.download = name + '.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } m.textContent = `Saved ${name}.zip (${num(blob.size / 1e6, 1)} MB).`; }
+  catch (e) { m.textContent = e.code === 'declined' ? 'Not saved.' : 'Saving is not available here' + (e.code ? ' (' + e.code + ')' : '') + '. Open this page in a normal browser to save.'; }
+};
+// Phones differ in which file types they can send: ZIP first, then the WAV alone (settings and notes are inside it)
+const canSend = f => { try { return !!navigator.canShare && navigator.canShare({ files: [f] }); } catch (e) { return false; } };
+const sendType = window.claude ? null : [['zip', 'application/zip'], ['wav', 'audio/wav']].find(([x, type]) => canSend(new File(['x'], 'a.' + x, { type })));
+$('share').hidden = !sendType;
+$('share').onclick = async () => {
+  if (!last) return; const m = $('saveMsg');
+  try {
+    const [x, type] = sendType, { name, blob } = sessionBlob(), data = x === 'zip' ? blob : SessionFile.wavEncode(last.audio, last.info.probe.fs, { ...last.info, person: $('subj').value.trim(), notes: $('notes').value.trim(), averageHr: parseFloat($('refHr').value) || null });
+    await navigator.share({ files: [new File([data], name + '.' + x, { type })] }); m.textContent = 'Sent to the app you chose.';
+  } catch (e) { m.textContent = e.name === 'AbortError' ? 'Not sent.' : 'Sending did not work here. Use Save session, then attach the file to a message.'; }
+};
+$('open').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || run) return;
+  try {
+    say('Reading the file\u2026'); let u = new Uint8Array(await f.arrayBuffer());
+    if (u[0] === 0x50 && u[1] === 0x4B) { const z = SessionFile.unzip(u), k = Object.keys(z).find(n => /\.wav$/i.test(n)); if (!k) throw new Error('No recording inside this ZIP.'); u = z[k]; }
+    const w = SessionFile.wavDecode(u), P = w.meta && w.meta.probe && Number.isFinite(w.meta.probe.f1) ? { fs: w.fs, f1: +w.meta.probe.f1, f2: +w.meta.probe.f2, level: +w.meta.probe.level || 0.8 } : { fs: w.fs, f1: 17500, f2: 21000, level: 0.8 };
+    say('Finding each heartbeat\u2026'); const res = await analyse(w.audio, P); last = { audio: w.audio, info: { recordedAt: new Date(f.lastModified).toISOString(), ...(w.meta || {}), probe: P }, res, compare: null }; show();
+  } catch (err) { say('This file could not be opened: ' + err.message); }
+};
+addEventListener('pagehide', () => { if (run && run.audio) closeAudio(run.audio); });
+}
+</script>
+</body>
+</html>
