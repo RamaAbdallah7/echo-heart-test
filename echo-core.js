@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.2.0';
+  const VERSION = '0.3.0';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -578,10 +578,12 @@
   const DEFAULTS = {
     minBpm: 42, maxBpm: 150, rMin: 0.08, rMax: 0.45, rLook: 0.60, rStep: 0.02, gate: 0.08, keep: 0.7,
     beatLo: 1.0, beatHi: 8,
-    minBeatQ: 0.5,
+    minBeatQ: 0.5, relBeatQ: 0.8,
     // Acceptance limits, set from the empty-room and breathing-only tests
-hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.8, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
+hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.7, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
     // Presence limits: empty rooms stay below ratio 4.1, people measured 15 and up (breath held: 4.5 to 200)
+    // HRV also needs a full minute, and few beat-to-beat jumps above 20% (the usual sign of misplaced beats)
+    hrvSeconds: 55, hrvJumps: 0.05,
     pRatio: 6, pNear: 3, pFar: 1, minPresent: 10, mustBeThereNow: false
   };
 
@@ -604,6 +606,10 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
       let best = null; for (let i = 0; i < on.length; i++) { if (!on[i]) continue; let e = i; while (e + 1 < on.length && on[e + 1]) e++; if (!best || e - i > best[1] - best[0]) best = [i, e]; i = e; }
       res.here = on.length > 0 && on[on.length - 1];
       if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
+      // After somebody leaves, the room settles with movement far below that of a body
+      const lev = median(V.slice(best[0], best[1] + 1).map(v => v.ratio));
+      if (best[1] < on.length - 1) while (best[1] > best[0] && V[best[1]].ratio < 0.01 * lev) best[1]--;
+      if (best[0] > 0) while (best[0] < best[1] && V[best[0]].ratio < 0.01 * lev) best[0]++;
       const whole = best[0] === 0 && best[1] === on.length - 1;
       // Keep only the stretch with a person, without the moments of sitting down or leaving
       const a = best[0] === 0 ? 0 : V[best[0]].t + 5, b = best[1] === on.length - 1 ? res.duration : V[best[1]].t;
@@ -661,16 +667,19 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     res.beats = fb.beats.map(b => ({ t: b.t / rate + t0, q: b.q }));
     const B = res.beats;
     for (let i = 1; i < B.length; i++) res.ibi.push((B[i].t - B[i - 1].t) * 1000);
+    // A beat much less clear than the rest of the same recording may be misplaced
+    const minQ = Math.max(o.minBeatQ, o.relBeatQ * median(B.map(b => b.q)));
     res.ibiOk = res.ibi.map((v, i) => {
       const nb = res.ibi.slice(Math.max(0, i - 5), i + 6), m = median(nb);
       const f0 = Math.max(0, Math.floor(fb.beats[i].t)), f1 = Math.min(M - 1, Math.ceil(fb.beats[i + 1].t));
       let bad = 0; for (let f = f0; f <= f1; f++) bad += fix.bad[f];
-      return B[i].q >= o.minBeatQ && B[i + 1].q >= o.minBeatQ && Math.abs(v - m) < 0.3 * m && bad < 6;
+      return B[i].q >= minQ && B[i + 1].q >= minQ && Math.abs(v - m) < 0.3 * m && bad < 6;
     });
     res.beatQ = median(B.map(b => b.q)); res.coverage = mean(res.ibiOk.map(Number));
     const H = hrv(res.ibi, res.ibiOk);
     // Timing noise inflates variability: each interval carries 2 sigma^2, each
     // successive difference 6 sigma^2. Report both the raw and corrected values.
+    { let j = 0, c = 0; for (let i = 1; i < res.ibi.length; i++) if (res.ibiOk[i] && res.ibiOk[i - 1]) { c++; if (Math.abs(res.ibi[i] / res.ibi[i - 1] - 1) > 0.2) j++; } res.jumps = c ? j / c : 1; }
     res.jitterMs = fb.jitter / rate * 1000;
     const j2 = res.jitterMs ** 2, fixv = (v, k) => Math.sqrt(Math.max(0, v * v - k * j2));
     H.rmssdRaw = H.rmssd; H.sdnnRaw = H.sdnn; H.rmssd = fixv(H.rmssd, 6); H.sdnn = fixv(H.sdnn, 2);
@@ -678,10 +687,10 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     res.score = res.explained + res.strength;
     const machine = res.periodCv < (res.strength > 0.9 ? o.minCvStrong : o.minCv); // no living heart is this regular
     res.hrOk = res.score >= o.hrScore && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine;
-    res.hrvOk = res.hrOk && res.score >= o.hrvScore && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage && H.n >= o.hrvBeats;
+    res.hrvOk = res.hrOk && res.score >= o.hrvScore && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage && H.n >= o.hrvBeats && res.duration >= o.hrvSeconds && res.jumps <= o.hrvJumps;
     res.hrv = H; res.ok = res.hrOk;
     if (!res.hrOk) reasons.push(machine ? 'machine-rhythm' : res.snr < o.minSnr ? 'no-motion' : 'weak-heartbeat');
-    else if (!res.hrvOk) reasons.push(H.n < o.hrvBeats && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage ? 'few-beats' : 'hrv-quality');
+    else if (!res.hrvOk) reasons.push((H.n < o.hrvBeats || res.duration < o.hrvSeconds) && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage ? 'few-beats' : 'hrv-quality');
     return res;
   }
 

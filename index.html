@@ -114,16 +114,17 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 
 <section style="border:0">
   <div class="note"><p><strong>Research prototype, not a medical device.</strong> Do not use it to diagnose, monitor or treat anything. Accuracy on real people has not been established yet: so far the method has been tested on simulated echoes.</p>
-  <p>Speech is filtered out before anything is recorded, and audio stays on this phone unless you save or send it. Children and pets may hear the sound; keep the speaker away from ears.</p></div>
+  <p>The low part of sound, which carries most of speech, is filtered out before anything is recorded, and audio stays on this phone unless you save or send it. Children and pets may hear the sound; keep the speaker away from ears.</p></div>
 </section>
 </main>
 
-<script src="echo-core.js?v=0.2.0"></script>
-<script src="session-file.js?v=0.2.0"></script>
+<script src="echo-core.js?v=0.3.0"></script>
+<script src="session-file.js?v=0.3.0"></script>
 <script>
 {
 const $ = i => document.getElementById(i), el = (t, x, c) => { const e = document.createElement(t); if (x != null) e.textContent = x; if (c) e.className = c; return e; };
-const BANDS = { hi: [17500, 21000], lo: [15000, 18500] };
+// Phone speakers fade at the top of the range, so there are lower, audible bands to fall back on
+const BANDS = { hi: [17500, 21000], lo: [15000, 18500], mid: [12000, 15500], low: [9000, 12500] };
 const sleep = ms => new Promise(r => setTimeout(r, ms)), num = (v, d = 0) => Number.isFinite(v) ? v.toFixed(d) : '\u2013';
 let run = null, last = null, dl = null;
 if (window.claude && claude.use) claude.use('downloads').then(d => { dl = d; }).catch(() => {});
@@ -135,7 +136,7 @@ function dropWorker() { if (worker) worker.terminate(); worker = false; for (con
 const local = a => EchoCore.analyze(a.audio, EchoCore.makeProbe(a.probe), a.options);
 function analyse(audio, probe, options) {
   const args = { audio, probe, options };
-  if (worker === null) { try { worker = new Worker('worker.js?v=0.2.0'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
+  if (worker === null) { try { worker = new Worker('worker.js?v=0.3.0'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
   if (!worker) return sleep(30).then(() => local(args));
   return new Promise((ok, no) => { const id = ++jobId; jobs.set(id, { ok, no, args, t: setTimeout(dropWorker, 90000) }); worker.postMessage({ id, ...args }); });
 }
@@ -154,14 +155,14 @@ async function openAudio() {
   }
   // Created after the microphone opens: iPhones may change sample rate at that point
   const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
-  const a = { stream, ctx, chunks: [], count: 0, level: null, src: null };
+  const a = { stream, ctx, chunks: [], count: 0, level: null, src: null, hp: [], checks: [] };
   try {
     if (ctx.state !== 'running') await Promise.race([ctx.resume(), sleep(1500)]);
     if (ctx.state !== 'running') { say('Tap the button once more to start the sound.'); $('start').textContent = 'Continue'; $('start').disabled = false; await new Promise(r => { run.tap = r; }); $('start').textContent = 'Stop'; await ctx.resume(); }
     if (ctx.sampleRate < 44100) throw new Stop('This phone is recording at ' + ctx.sampleRate + ' Hz, too low for ultrasound. Disconnect Bluetooth audio and try again.');
     const mic = ctx.createMediaStreamSource(stream); let node = mic;
     // Steep high-pass: speech and room sound never reach the recording
-    for (const Q of [0.51, 0.60, 0.90, 2.56]) { const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 12500; f.Q.value = 20 * Math.log10(Q); node.connect(f); node = f; }
+    for (const Q of [0.51, 0.60, 0.90, 2.56]) { const f = ctx.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 12500; f.Q.value = 20 * Math.log10(Q); node.connect(f); node = f; a.hp.push(f); }
     const push = b => { a.chunks.push(b); a.count += b.length; };
     try { await ctx.audioWorklet.addModule('recorder-worklet.js'); a.rec = new AudioWorkletNode(ctx, 'echo-recorder', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' }); a.rec.port.onmessage = e => push(e.data); a.path = 'worklet'; }
     catch (e) { a.rec = ctx.createScriptProcessor(4096, 1, 1); a.rec.onaudioprocess = e => push(new Float32Array(e.inputBuffer.getChannelData(0))); a.path = 'script'; }
@@ -173,6 +174,7 @@ async function openAudio() {
 function closeAudio(a) { try { stopProbe(a); } catch (e) {} a.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); if (a.ctx.state !== 'closed') a.ctx.close().catch(() => {}); }
 function playProbe(a, band, level, side) {
   stopProbe(a);
+  for (const f of a.hp) f.frequency.value = Math.min(12500, band[0] * 0.8);
   const cfg = { fs: a.ctx.sampleRate, f1: band[0], f2: band[1], level }, p = EchoCore.makeProbe(cfg), n = p.N * 64, b = a.ctx.createBuffer(2, n, p.fs);
   for (let c = 0; c < 2; c++) { if ((side === 'left' && c) || (side === 'right' && !c)) continue; const d = b.getChannelData(c); for (let i = 0; i < n; i++) d[i] = p.period[i % p.N]; }
   a.src = a.ctx.createBufferSource(); a.src.buffer = b; a.src.loop = true; a.gain = a.ctx.createGain(); a.gain.gain.setValueAtTime(0, a.ctx.currentTime); a.gain.gain.linearRampToValueAtTime(1, a.ctx.currentTime + 0.15); // no click
@@ -187,22 +189,28 @@ async function gather(a, sec) { // waits for samples, not for the clock
 }
 function check() { if (run && run.abort) throw new Stop(run.abort); }
 
-/** Finds a band, speaker channel and level that this device can really play and hear. */
+/** Finds the band, speaker channel and level that this device plays and hears best. */
 async function tune(a) {
-  let best = null;
-  for (const [name, side] of [['hi', 'both'], ['lo', 'both'], ['hi', 'left'], ['hi', 'right'], ['lo', 'left'], ['lo', 'right']]) {
-    let level = 0.8;
-    for (let k = 0; k < 3; k++) {
+  const listen = async (cfg, sec) => { const [f, t] = await gather(a, sec), P = EchoCore.makeProbe(cfg), F = EchoCore.channelFrames(take(a, f, t), P), q = EchoCore.linkQuality(F, P); return { snr: q.snrDb, tones: q.usableTones, clip: F.clip, peak: F.peak, from: f, to: t }; };
+  const attempt = async (name, side) => {
+    for (let level = 0.8, k = 0; ; k++, level *= 0.45) {
       const cfg = playProbe(a, BANDS[name], level, side); await gather(a, 0.8);
-      const [f, t] = await gather(a, 1.5), F = EchoCore.channelFrames(take(a, f, t), EchoCore.makeProbe(cfg)), q = EchoCore.linkQuality(F, EchoCore.makeProbe(cfg));
-      if ((F.clip > 0.0005 || F.peak > 0.97) && k < 2) { level *= 0.45; continue; }
-      const c = { cfg, name, side, snr: q.snrDb, tones: q.usableTones, clip: F.clip };
-      if (!best || c.snr > best.snr + 6) best = c; break;
+      const r = await listen(cfg, 1.5); a.checks.push({ name, side, level, ...r });
+      if ((r.clip > 0.0005 || r.peak > 0.97) && k < 2) continue;
+      // A lower pitch senses motion less well, so it must be clearly stronger to win
+      return { cfg, name, side, ...r, worth: (r.tones < 10 ? -50 : 0) + r.snr + 40 * Math.log10((BANDS[name][0] + BANDS[name][1]) / 38500) };
     }
-    if (best && best.snr >= 25 && best.tones >= 20) break;
-  }
-  if (!best || !(best.snr >= 15) || best.tones < 10) throw new Stop('This device barely hears its own test sound' + (best && best.snr > 0 ? ' (' + num(best.snr) + ' dB, 15 needed)' : '') + '. Raise the volume to 80%, turn off Bluetooth and uncover the speaker. If it still fails, this device cannot be used.');
-  playProbe(a, BANDS[best.name], best.cfg.level, best.side); return best;
+  };
+  let best = null; const better = c => { if (!best || c.worth > best.worth) best = c; };
+  for (const name of ['hi', 'lo', 'mid', 'low']) { better(await attempt(name, 'both')); if (best.snr >= 35 && best.tones >= 20) break; }
+  if (best.snr < 30) for (const side of ['left', 'right']) { const c = await attempt(best.name, side); if (c.worth > best.worth + 3) best = c; }
+  playProbe(a, BANDS[best.name], best.cfg.level, best.side);
+  // Too quiet: let the person turn the volume up while listening for the change
+  if (best.snr < 25) { await gather(a, 0.8);
+    for (let k = 0; k < 10 && best.snr < 25; k++) { say('The sound is too weak (' + num(Math.max(0, best.snr)) + ' of 25). Turn the MEDIA volume up now, to the maximum if needed. Checking\u2026'); Object.assign(best, await listen(best.cfg, 1.5)); }
+    a.checks.push({ name: best.name, side: best.side, level: best.cfg.level, afterVolume: true, snr: best.snr, tones: best.tones, clip: best.clip, peak: best.peak, from: best.from, to: best.to }); }
+  if (!(best.snr >= 15) || best.tones < 10) throw new Stop('This device barely hears its own test sound (' + num(Math.max(0, best.snr)) + ' of 15 needed). Turn the media volume to maximum, turn off Bluetooth, uncover the speaker and try again. Please also send the test report below.');
+  return best;
 }
 
 async function measure() {
@@ -217,7 +225,7 @@ async function measure() {
     const link = await tune(a);
     for (let s = 5; s > 0; s--) { say('Sound check passed. Settle and stay still, starting in ' + s + '\u2026'); await sleep(1000); check(); }
     const fs = a.ctx.sampleRate, from = a.count; let need = sec * fs, gone = 0, shownAt = 0; const when = new Date();
-    $('scene').style.display = 'none'; $('scope').hidden = $('live').hidden = $('barBox').hidden = false; $('liveHr').textContent = '--'; $('liveNote').textContent = 'beats per minute, settling'; say('Reading. Breathe normally and stay still.');
+    $('scene').style.display = 'none'; $('scope').hidden = $('live').hidden = $('barBox').hidden = false; $('liveHr').textContent = '--'; $('liveNote').textContent = 'beats per minute, settling'; say('Reading. Breathe normally and stay still.' + (link.name === 'hi' ? ' The sound is very high, so hearing nothing is normal.' : ' The high tone you may hear is normal.'));
     let busy = false, next = from + 12 * fs, seen = a.count, tSeen = performance.now(); scope(null);
     while (a.count - from < need) {
       check(); if (a.count > seen) { seen = a.count; tSeen = performance.now(); } else if (performance.now() - tSeen > 5000) throw new Stop('The microphone stopped sending sound. Close other audio apps and try again.');
@@ -235,13 +243,16 @@ async function measure() {
       }
       await sleep(100);
     }
-    need = Math.floor(Math.min(need, a.count - from)); const audio = take(a, from, from + need), info = { recordedAt: when.toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: link.side };
+    need = Math.floor(Math.min(need, a.count - from)); const audio = take(a, from, from + need), info = { recordedAt: when.toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: link.side, checks: a.checks };
     closeAudio(a); a = null; say('Finding each heartbeat\u2026');
     const res = await analyse(audio, link.cfg); check(); last = { audio, info, res, compare: null }; show();
-  } catch (e) { say(e instanceof Stop ? e.message : 'Something went wrong: ' + e.message); if (!(e instanceof Stop)) console.error(e); }
+  } catch (e) {
+    const msg = e instanceof Stop ? e.message : 'Something went wrong: ' + e.message; say(msg); if (!(e instanceof Stop)) console.error(e);
+    if (a && a.count && me.abort !== 'Reading stopped.') { const c = a.checks[a.checks.length - 1], keep = Math.min(a.count, 150 * a.ctx.sampleRate); showFailure({ audio: take(a, a.count - keep, a.count), failed: msg, info: { recordedAt: new Date().toISOString(), probe: { fs: a.ctx.sampleRate, f1: BANDS[c ? c.name : 'hi'][0], f2: BANDS[c ? c.name : 'hi'][1], level: c ? c.level : 0.8 }, audioStartsAtSample: a.count - keep, checks: a.checks, capture: a.path, track: a.settings, contextState: a.ctx.state, outputLatency: a.ctx.outputLatency, userAgent: navigator.userAgent } }); }
+  }
   finally {
     if (a) closeAudio(a); if (lock) lock.release().catch(() => {}); document.removeEventListener('visibilitychange', hid); run = null;
-    $('start').textContent = last ? 'Read again' : 'Start reading'; $('start').disabled = false; $('scene').style.display = ''; $('scope').hidden = $('live').hidden = $('barBox').hidden = true; $('bar').style.width = 0;
+    $('start').textContent = last ? (last.failed ? 'Try again' : 'Read again') : 'Start reading'; $('start').disabled = false; $('scene').style.display = ''; $('scope').hidden = $('live').hidden = $('barBox').hidden = true; $('bar').style.width = 0;
   }
 }
 $('start').onclick = () => { if (!run) return measure(); if (run.tap) { const f = run.tap; run.tap = null; return f(); } run.abort = 'Reading stopped.'; };
@@ -255,7 +266,7 @@ function scope(r) {
 }
 const NS = 'http://www.w3.org/2000/svg', sv = (p, t, a, x) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (x != null) e.textContent = x; p.append(e); return e; };
 function drawCharts() {
-  if (!last || !last.res.beats.length) return; const r = last.res;
+  if (!last || !last.res || !last.res.beats.length) return; const r = last.res;
   { const s = $('wave'), W = s.clientWidth, H = 170; if (!W) return; s.replaceChildren(); s.setAttribute('viewBox', `0 0 ${W} ${H}`);
     const n = Math.min(r.waveform.length, Math.round(12 * r.frameRate)), t0 = Math.max(0, Math.floor((r.waveform.length - n) / 2)), a = r.waveform; let mx = 1e-9; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(a[t0 + i]));
     const X = f => (f - t0) / n * W, off = 512 / last.info.probe.fs;
@@ -275,21 +286,26 @@ const WHY = {
   'nobody': 'Nobody was detected in front of the phone, so there is no reading.', 'left': 'You were in front of the phone for too short a time. Stay in place for the full 2 minutes.',
   'too-far': 'Nothing was moving within reach of the phone. Move it to 15 to 30 cm from your chest.', 'no-motion': 'No chest movement rose above the noise. Move closer and raise the volume.',
   'no-rhythm': 'No repeating heartbeat was found. Aim at the middle of the chest and stay still.', 'weak-heartbeat': 'The heartbeat was too faint to trust. Move a little closer, wear one thin layer, lean back and stay still.',
-  'machine-rhythm': 'The rhythm is too regular to be a heart. Check for a fan or another moving object nearby.', 'few-beats': 'Heart rate is usable. HRV needs at least 40 clean beats, so record for 1 minute or longer.',
+  'machine-rhythm': 'The rhythm is too regular to be a heart. Check for a fan or another moving object nearby.', 'few-beats': 'Heart rate is usable. HRV needs a full minute without leaving or interruption.',
   'hrv-quality': 'Heart rate is usable, but too many beats were unclear for a reliable HRV. Stay stiller or move closer.' };
+function showFailure(f) {
+  last = f; $('result').hidden = false; $('rh').textContent = 'Test report'; $('verdict').replaceChildren(el('p', f.failed), el('p', 'Sending the report shows which sounds this phone can play and hear, so it can be fixed.'));
+  $('nums').replaceChildren(); $('charts').hidden = true; $('details').replaceChildren(...f.info.checks.flatMap(c => [el('dt', c.name + ' ' + c.side), el('dd', num(c.snr) + ' dB, ' + c.tones + ' tones')])); $('saveMsg').textContent = ''; $('save').hidden = !!(window.claude && claude.use && !dl);
+}
 function show() {
+  $('rh').textContent = 'Result';
   const r = last.res, H = r.hrv || {}; $('result').hidden = false; say(r.hrOk ? 'Done. Your result is below.' : 'No reliable reading this time. See why below.');
   $('verdict').replaceChildren(el('p', (r.hrvOk ? 'Clear signal. Heart rate and HRV both passed the quality checks.' : (WHY[r.reasons[0]] || 'No reliable reading.')) + (r.cropped ? ` You were in front of the phone for only ${num(r.duration)} of ${num(r.recordedS)} seconds, so only that part was used.` : '')));
   const shown = [['big', r.hrOk ? num(r.hr) : '\u2013', 'Heart rate, beats per minute'], ['', r.hrvOk ? num(H.rmssd) : '\u2013', 'HRV (RMSSD), ms'], ['', r.hrvOk ? num(H.sdnn) : '\u2013', 'HRV (SDNN), ms']];
   $('nums').replaceChildren(...shown.map(([c, v, t]) => { const d = el('div', null, c); d.append(el('b', v), el('small', t)); return d; }));
-  $('charts').hidden = !r.beats.length; const P = last.info.probe, D = [['Person detected', r.presence ? r.presence.filter(v => v.ok || v.bridged).length + ' of ' + r.presence.length + ' checks' : '\u2013'], ['Sound link', num(r.link && r.link.snrDb) + ' dB above noise'], ['Chest distance', r.range ? 'about ' + num(r.range * 100) + ' cm' : '\u2013'], ['Rhythm score', num(r.score, 2) + ' (0.70 needed, 0.75 for HRV)'], ['Beat match', num(r.beatQ, 2)], ['Trusted intervals', r.ibiOk.length ? r.ibiOk.filter(Boolean).length + ' of ' + r.ibiOk.length : '\u2013'], ['Timing noise', num(r.jitterMs, 1) + ' ms per beat, removed from HRV'], ['HRV before correction', 'RMSSD ' + num(H.rmssdRaw) + ' ms, SDNN ' + num(H.sdnnRaw) + ' ms'], ['Audio gaps repaired', num(r.glitches)], ['Clock drift', num(r.driftPpm, 1) + ' ppm'], ['Sound band', num(P.f1 / 1000, 1) + ' to ' + num(P.f2 / 1000, 1) + ' kHz at ' + P.fs + ' Hz'], ['Microphone processing', last.info.track ? ['echoCancellation', 'noiseSuppression', 'autoGainControl'].map(k => k + ' ' + (last.info.track[k] === undefined ? 'unknown' : last.info.track[k] ? 'ON' : 'off')).join(', ') : '\u2013']];
+  $('charts').hidden = !r.beats.length; const P = last.info.probe, D = [['Person detected', r.presence ? r.presence.filter(v => v.ok || v.bridged).length + ' of ' + r.presence.length + ' checks' : '\u2013'], ['Sound used', num(last.info.probe.f1 / 1000, 1) + ' kHz and up, ' + (last.info.speaker || '\u2013')], ['Sound link', num(r.link && r.link.snrDb) + ' dB above noise'], ['Chest distance', r.range ? 'about ' + num(r.range * 100) + ' cm' : '\u2013'], ['Rhythm score', num(r.score, 2) + ' (0.70 needed, 0.75 for HRV)'], ['Beat match', num(r.beatQ, 2)], ['Trusted intervals', r.ibiOk.length ? r.ibiOk.filter(Boolean).length + ' of ' + r.ibiOk.length : '\u2013'], ['Timing noise', num(r.jitterMs, 1) + ' ms per beat, removed from HRV'], ['HRV before correction', 'RMSSD ' + num(H.rmssdRaw) + ' ms, SDNN ' + num(H.sdnnRaw) + ' ms'], ['Audio gaps repaired', num(r.glitches)], ['Clock drift', num(r.driftPpm, 1) + ' ppm'], ['Sound band', num(P.f1 / 1000, 1) + ' to ' + num(P.f2 / 1000, 1) + ' kHz at ' + P.fs + ' Hz'], ['Microphone processing', last.info.track ? ['echoCancellation', 'noiseSuppression', 'autoGainControl'].map(k => k + ' ' + (last.info.track[k] === undefined ? 'unknown' : last.info.track[k] ? 'ON' : 'off')).join(', ') : '\u2013']];
   $('details').replaceChildren(...D.flatMap(([a, b]) => [el('dt', a), el('dd', b)])); $('cmp').replaceChildren(); $('saveMsg').textContent = ''; $('save').hidden = !!(window.claude && claude.use && !dl); drawCharts(); $('rh').focus({ preventScroll: true }); $('result').scrollIntoView({ block: 'start' });
 }
 new ResizeObserver(() => requestAnimationFrame(drawCharts)).observe($('charts')); $('more').ontoggle = drawCharts;
 
 // ---------- reference, save, open ----------
 $('compare').onclick = () => {
-  if (!last) return; const r = last.res, rr = SessionFile.parseIntervals($('refRR').value), hr = parseFloat($('refHr').value), out = []; last.compare = null;
+  if (!last || !last.res) return; const r = last.res, rr = SessionFile.parseIntervals($('refRR').value), hr = parseFloat($('refHr').value), out = []; last.compare = null;
   if (rr.length) {
     const c = rr.length >= 10 && r.ibi.length >= 10 ? EchoCore.compareIbi(r.ibi, r.ibiOk, rr) : null;
     if (!c) out.push('The two beat lists could not be lined up. Check that both cover the same minutes and that there are at least 10 intervals.');
@@ -299,9 +315,9 @@ $('compare').onclick = () => {
   $('cmp').replaceChildren(...out.map(t => el('p', t)));
 };
 function sessionBlob() {
-  const r = last.res, { waveform, motion, template, link, ...rest } = r, code = ($('subj').value.trim() || 'session').replace(/[^\w-]+/g, '_'), d = new Date(last.info.recordedAt || Date.now()), p = n => String(n).padStart(2, '0');
+  const r = last.res || { version: EchoCore.VERSION, failed: last.failed }, { waveform, motion, template, link, ...rest } = r, code = ($('subj').value.trim() || 'session').replace(/[^\w-]+/g, '_'), d = new Date(last.info.recordedAt || Date.now()), p = n => String(n).padStart(2, '0');
   const name = `${code}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`, rd = (a, k) => Array.from(a || [], v => +v.toFixed(k));
-  const json = { schema: 'echo-heart-session/1', person: $('subj').value.trim(), notes: $('notes').value.trim(), ...last.info, engine: r.version, summary: { hrAccepted: r.hrOk, hrvAccepted: r.hrvOk, hr: r.hr, ...r.hrv }, reference: last.compare || { rawText: $('refRR').value.trim() || null, averageHr: parseFloat($('refHr').value) || null }, analysis: { ...rest, link }, signals: { rateHz: r.frameRate, firstSampleTimeS: 512 / last.info.probe.fs, heartWaveform: rd(waveform, 4), chestMotionMm: rd(motion, 5) } };
+  const json = { schema: 'echo-heart-session/1', person: $('subj').value.trim(), notes: $('notes').value.trim(), ...last.info, engine: r.version, summary: { hrAccepted: r.hrOk, hrvAccepted: r.hrvOk, hr: r.hr, ...r.hrv }, failed: last.failed, reference: last.compare || { rawText: $('refRR').value.trim() || null, averageHr: parseFloat($('refHr').value) || null }, analysis: { ...rest, link }, signals: last.failed ? null : { rateHz: r.frameRate, firstSampleTimeS: 512 / last.info.probe.fs, heartWaveform: rd(waveform, 4), chestMotionMm: rd(motion, 5) } };
   return { name, blob: SessionFile.zip([{ name: name + '.wav', data: SessionFile.wavEncode(last.audio, last.info.probe.fs, last.info) }, { name: name + '.json', data: new TextEncoder().encode(JSON.stringify(json)) }]) };
 }
 $('save').onclick = async () => {
