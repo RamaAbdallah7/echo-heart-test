@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.1.0';
+  const VERSION = '0.2.0';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -307,8 +307,37 @@
       ph[m] = a + off;
     }
     drift += undo(localLine(ph));
+    // The direct path cannot move, so any change in it is the electronics (gain
+    // control, sample-clock wobble). Divide it out of every frame.
+    const ref = tap(d0); let ra = 0; for (let m = 0; m < M; m++) ra += Math.hypot(ref.zr[m], ref.zi[m]) / M;
+    for (let m = 0; m < M; m++) {
+      const a = ref.zr[m], b = ref.zi[m], e = a * a + b * b; if (!(e > 0.01 * ra * ra)) continue;
+      const c = a * ra / e, s = -b * ra / e;
+      for (let j = 0, q = m * K; j < K; j++, q++) { const r = Hr[q], i = Hi[q]; Hr[q] = r * c - i * s; Hi[q] = r * s + i * c; }
+    }
     const driftPpm = M > 1 ? drift / (TAU * probe.fc * (M - 1) / F.rate) * 1e6 : 0;
-    return { directDb: 10 * Math.log10(pv * (64 * N * N) / (ws * ws) + 1e-30), driftPpm, taps: ranges.map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })) };
+    return { low: [0.02, 0.04, 0.06].map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })), directDb: 10 * Math.log10(pv * (64 * N * N) / (ws * ws) + 1e-30), driftPpm, taps: ranges.map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })) };
+  }
+
+  // ---------- is anybody there? ----------
+  /** A living person always moves the echo by breathing and swaying; an empty room
+   *  leaves only noise. Checked in 4 s windows, independently of any rhythm:
+   *  ratio = slow movement within reach / movement expected from noise alone,
+   *  near  = the same against the speaker itself (rejects sound-processing effects),
+   *  far   = the same against anything behind the person's place. */
+  function presence(low, taps, rate, o) {
+    const W = Math.round(4 * rate), hop = Math.round(2 * rate), M = taps[0].zr.length, out = [];
+    const prep = t => ({ range: t.range, r: bandpass(t.zr, rate, 0, 3), i: bandpass(t.zi, rate, 0, 3), a: bandpass(t.zr, rate, 18, 40), b: bandpass(t.zi, rate, 18, 40) });
+    const L = low.map(prep), T = taps.map(prep);
+    const power = (t, s) => { let mr = 0, mi = 0, e = 0, n = 0; for (let k = s; k < s + W; k++) { mr += t.r[k] / W; mi += t.i[k] / W; } for (let k = s; k < s + W; k++) { e += (t.r[k] - mr) ** 2 + (t.i[k] - mi) ** 2; n += t.a[k] ** 2 + t.b[k] ** 2; } return { range: t.range, e, n: n * 3 / 22 }; };
+    for (let s = 0; s + W <= M; s += hop) {
+      const P = T.map(t => power(t, s)), hit = P.filter(p => p.range <= o.rMax + 1e-9).reduce((a, p) => p.e > a.e ? p : a);
+      const nearest = Math.max(...L.map(t => power(t, s).e)), beyond = Math.max(1e-300, ...P.filter(p => p.range > o.rMax + 1e-9).map(p => p.e));
+      const v = { t: s / rate, ratio: hit.e / (hit.n + 1e-300), near: hit.e / (nearest + 1e-300), far: hit.e / beyond };
+      v.ok = v.ratio > o.pRatio && v.near > o.pNear && v.far > o.pFar; out.push(v);
+    }
+    for (let i = 1; i < out.length - 1; i++) if (!out[i].ok && out[i - 1].ok && out[i + 1].ok) out[i].bridged = true; // one still moment is not an absence
+    return out;
   }
 
   // ---------- chest motion from one tap ----------
@@ -551,7 +580,9 @@
     beatLo: 1.0, beatHi: 8,
     minBeatQ: 0.5,
     // Acceptance limits, set from the empty-room and breathing-only tests
-hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.8, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01
+hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.8, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
+    // Presence limits: empty rooms stay below ratio 4.1, people measured 15 and up (breath held: 4.5 to 200)
+    pRatio: 6, pNear: 3, pFar: 1, minPresent: 10, mustBeThereNow: false
   };
 
   function analyze(audio, probe, options) {
@@ -568,6 +599,17 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     const T = rangeTaps(F, probe, ranges);
     res.driftPpm = T.driftPpm; res.directDb = T.directDb;
     const rate = F.rate, M = F.M;
+    if (!o.present) {
+      const V = presence(T.low, T.taps, rate, o), on = V.map(v => v.ok || !!v.bridged); res.presence = V;
+      let best = null; for (let i = 0; i < on.length; i++) { if (!on[i]) continue; let e = i; while (e + 1 < on.length && on[e + 1]) e++; if (!best || e - i > best[1] - best[0]) best = [i, e]; i = e; }
+      res.here = on.length > 0 && on[on.length - 1];
+      if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
+      const whole = best[0] === 0 && best[1] === on.length - 1;
+      // Keep only the stretch with a person, without the moments of sitting down or leaving
+      const a = best[0] === 0 ? 0 : V[best[0]].t + 5, b = best[1] === on.length - 1 ? res.duration : V[best[1]].t;
+      if (b - a < o.minPresent) { reasons.push('left'); return res; }
+      if (!whole) { const cut = analyze(audio.subarray(Math.round(a * probe.fs), Math.round(b * probe.fs)), probe, Object.assign({}, options, { present: true })); return Object.assign(cut, { presence: V, here: res.here, recordedS: res.duration, startS: a, cropped: true }); }
+    }
     // White phase noise fills both bands in a known ratio, so the quiet 18-40 Hz
     // band tells how much of the 'heartbeat' band is only noise.
     const gain = (lo, hi) => { let q = 0; for (let f = 0.05; f < rate / 2; f += 0.05) q += (f / (1 + (lo / f) ** 8) / (1 + (f / hi) ** 8)) ** 2; return q; };
