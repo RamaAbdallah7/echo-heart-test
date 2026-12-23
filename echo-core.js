@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.5.0';
+  const VERSION = '0.5.1';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -362,9 +362,12 @@
       const P = T.map(t => power(t, s)), hit = P.filter(p => p.range <= o.rMax + 1e-9).reduce((a, p) => p.e > a.e ? p : a);
       const nearest = Math.max(...L.map(t => power(t, s).e)), beyond = Math.max(1e-300, ...P.filter(p => p.range > o.rMax + 1e-9).map(p => p.e));
       const v = { t: s / rate, ratio: hit.e / (hit.n + 1e-300), near: hit.e / (nearest + 1e-300), far: hit.e / beyond, size: 10 * Math.log10(hit.e / W / (direct * direct) + 1e-30) };
-      v.ok = v.ratio > o.pRatio && v.far > o.pFar && (v.near > o.pNear || (v.near > 0.5 && v.size > (hit.range >= 0.139 ? o.pSize : o.pSizeClose)));
+      v.ok = v.ratio > o.pRatio && v.far > o.pFar && (v.near > o.pNear || (v.near > 0.5 && v.size > (hit.range >= 0.139 ? o.pSize : o.pSizeClose)) || (v.near > 0.42 && v.size > o.pSizeClose));
       v.close = !v.ok && nearest > 4 * hit.e && 10 * Math.log10(nearest / W / (direct * direct) + 1e-30) > -50; out.push(v);
     }
+    // Somebody clearly seen in at least half of this recording stays "there" through a borderline moment while the
+    // movement is still far stronger than an empty room (real Galaxy A71: person -35 to -65 dB, empty -64 to -78 dB)
+    if (out.filter(v => v.ok).length >= out.length / 2) for (const v of out) if (!v.ok && v.ratio > o.pRatio && v.far > o.pFar && v.near > 0.3 && v.size > o.pSizeClose) { v.ok = true; v.close = false; }
     for (let i = 1; i < out.length - 1; i++) if (!out[i].ok && out[i - 1].ok && out[i + 1].ok) out[i].bridged = true; // one still moment is not an absence
     return out;
   }

@@ -118,8 +118,8 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 </section>
 </main>
 
-<script src="echo-core.js?v=0.5.0"></script>
-<script src="session-file.js?v=0.5.0"></script>
+<script src="echo-core.js?v=0.5.1"></script>
+<script src="session-file.js?v=0.5.1"></script>
 <script>
 // A part that did not arrive (weak connection): load the page again, at most twice
 if (!window.EchoCore || !window.SessionFile) {
@@ -141,7 +141,7 @@ function dropWorker() { if (worker) worker.terminate(); worker = false; for (con
 const local = a => EchoCore.analyze(a.audio, EchoCore.makeProbe(a.probe), a.options);
 function analyse(audio, probe, options) {
   const args = { audio, probe, options };
-  if (worker === null) { try { worker = new Worker('worker.js?v=0.5.0'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
+  if (worker === null) { try { worker = new Worker('worker.js?v=0.5.1'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
   if (!worker) return sleep(30).then(() => local(args));
   return new Promise((ok, no) => { const id = ++jobId; jobs.set(id, { ok, no, args, t: setTimeout(dropWorker, 90000) }); worker.postMessage({ id, ...args }); });
 }
