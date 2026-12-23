@@ -116,8 +116,8 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 </section>
 </main>
 
-<script src="echo-core.js?v=0.6.0"></script>
-<script src="session-file.js?v=0.6.0"></script>
+<script src="echo-core.js?v=0.6.1"></script>
+<script src="session-file.js?v=0.6.1"></script>
 <script>
 // A part that did not arrive (weak connection): load the page again, at most twice
 if (!window.EchoCore || !window.SessionFile) {
@@ -140,7 +140,7 @@ const local = a => a.quick ? EchoCore.quickCheck(a.audio, EchoCore.makeProbe(a.p
 function dropWorker(lane) { if (lanes[lane]) lanes[lane].terminate(); lanes[lane] = false; for (const [id, j] of [...jobs]) if (j.lane === lane) settle(id, () => { try { j.ok(local(j.args)); } catch (e) { j.no(e); } }); }
 function analyse(audio, probe, options, lane = 'hrv') {
   const args = { audio, probe, options, quick: lane === 'quick' };
-  if (lanes[lane] === null) { try { const w = lanes[lane] = new Worker('worker.js?v=0.6.0'); w.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); w.onerror = e => { e.preventDefault(); dropWorker(lane); }; } catch (e) { lanes[lane] = false; } }
+  if (lanes[lane] === null) { try { const w = lanes[lane] = new Worker('worker.js?v=0.6.1'); w.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); w.onerror = e => { e.preventDefault(); dropWorker(lane); }; } catch (e) { lanes[lane] = false; } }
   if (!lanes[lane]) return sleep(30).then(() => local(args));
   return new Promise((ok, no) => { const id = ++jobId; jobs.set(id, { ok, no, args, lane, t: setTimeout(() => dropWorker(lane), 90000) }); lanes[lane].postMessage({ id, ...args }); });
 }
@@ -239,6 +239,7 @@ async function measure() {
     const link = await tune(a), fs = a.ctx.sampleRate, from = a.count, when = Date.now(), S = me.live = EchoCore.makeLive();
     const at = n => (n - from) / fs, idx = t => from + Math.round(t * fs), busy = {}, fail = e => console.error(e);
     $('scene').style.display = 'none'; $('scope').hidden = $('live').hidden = false; paint(S); scope(null); say(link.name === 'hi' ? 'Reading. The sound is very high, so hearing nothing is normal.' : 'Reading. The high tone you may hear is normal.');
+    const shown = []; // once a second: time, what the screen said, size of movement, dB above own noise
     let nQuick = 3, nHeart = 0, nHrv = 0, seen = a.count, tSeen = performance.now();
     const job = (lane, sec, since, options, done) => {
       busy[lane] = true; const to = a.count, t = at(to);
@@ -247,15 +248,15 @@ async function measure() {
     while (!me.abort) {
       if (a.count > seen) { seen = a.count; tSeen = performance.now(); } else if (performance.now() - tSeen > 5000) throw new Stop('The microphone stopped sending sound. Close other audio apps and try again.');
       const t = at(a.count), since = S.since, stay = t - since;
-      if (!busy.quick && t >= nQuick) { nQuick = t + 0.5; job('quick', 3, 0, null, (t, r) => S.quick(t, r)); }
+      if (!busy.quick && t >= nQuick) { nQuick = t + 0.5; job('quick', 3, 0, null, (t, r) => { S.quick(t, r); if (!shown.length || t - shown[shown.length - 1][0] >= 0.95) { shown.push([+t.toFixed(1), S.state === 'person' ? (Number.isFinite(S.hr) ? Math.round(S.hr) : S.weak ? 'weak' : 'looking') : S.state, +(+r.size).toFixed(1), +(+r.over).toFixed(1)]); if (shown.length > 1800) shown.shift(); } }); }
       if (!busy.heart && t >= nHeart && ((S.state === 'person' && stay >= 12) || (S.maybe && t >= 12))) {
         nHeart = t + 3; const asked = S.state === 'person' ? since : NaN;
-        job('heart', S.state === 'person' ? 20 : 12, S.state === 'person' ? since : 0, { live: true }, (t, r) => { S.heart(t, r, asked); if (S.state === 'person' && Number.isFinite(S.hr)) scope(r); });
+        job('heart', S.state === 'person' ? 20 : 12, S.state === 'person' ? since : 0, { live: true, pulseHz: S.pulseHz }, (t, r) => { S.heart(t, r, asked); if (S.state === 'person' && Number.isFinite(S.hr)) scope(r); });
       }
-      if (!busy.hrv && t >= nHrv && S.state === 'person' && stay >= 57) { nHrv = t + 15; job('hrv', 60, since, { present: true }, (t, r) => S.variability(t, r, since)); }
+      if (!busy.hrv && t >= nHrv && S.state === 'person' && stay >= 57) { nHrv = t + 15; job('hrv', 60, since, { present: true, pulseHz: S.pulseHz }, (t, r) => S.variability(t, r, since)); }
       await sleep(100);
     }
-    const to = a.count, begin = Math.max(from, a.base, to - 120 * fs), audio = take(a, begin, to), info = { recordedAt: new Date(when + at(begin) * 1000).toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: link.side, checks: a.checks };
+    const to = a.count, begin = Math.max(from, a.base, to - 120 * fs), audio = take(a, begin, to), info = { recordedAt: new Date(when + at(begin) * 1000).toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: link.side, checks: a.checks, recordingStartsAtS: +at(begin).toFixed(2), noisePulseHz: S.pulseHz, shown };
     closeAudio(a); a = null; say(me.abort);
     if (audio.length > 12 * fs) { last = { audio, info, res: await analyse(audio, link.cfg), compare: null }; show(true); }
   } catch (e) {

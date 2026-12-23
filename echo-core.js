@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.6.0';
+  const VERSION = '0.6.1';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -119,7 +119,8 @@
   function channelFrames(x, probe) {
     const { K, kLo, Xr, Xi, fs } = probe, M = Math.floor(x.length / N) - 1;
     if (M < 1) return { M: 0, K, Hr: new Float64Array(0), Hi: new Float64Array(0), rate: fs / N, clip: 0, peak: 0 };
-    const Hr = new Float64Array(M * K), Hi = new Float64Array(M * K);
+    const Hr = new Float64Array(M * K), Hi = new Float64Array(M * K), out = new Float64Array(M);
+    const side = []; for (let d = 8; d < 45; d++) { if (2 * kLo - d > 0) side.push(2 * kLo - d); if (2 * probe.kHi + d < N) side.push(2 * probe.kHi + d); } // just outside the probe: no echo can be there
     const re = new Float64Array(2 * N), im = new Float64Array(2 * N);
     let clip = 0, peak = 0;
     for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > peak) peak = v; if (v > 0.985) clip++; }
@@ -128,6 +129,10 @@
       const o1 = m * N, two = m + 1 < M, o2 = (m + 1) * N;
       for (let i = 0; i < 2 * N; i++) { re[i] = x[o1 + i] * HANN[i]; im[i] = two ? x[o2 + i] * HANN[i] : 0; }
       fft(re, im);
+      for (const b of side) {
+        const c = 2 * N - b, ar = re[b] + re[c], ai = im[b] - im[c], br = im[b] + im[c], bi = re[b] - re[c];
+        out[m] += Math.log(ar * ar + ai * ai + 1e-20) / side.length; if (two) out[m + 1] += Math.log(br * br + bi * bi + 1e-20) / side.length;
+      }
       for (let j = 0; j < K; j++) {
         const b = 2 * (kLo + j), c = 2 * N - b, d = Xr[j] * Xr[j] + Xi[j] * Xi[j], s = 2 / N / d;
         const ar = 0.5 * (re[b] + re[c]), ai = 0.5 * (im[b] - im[c]);
@@ -137,7 +142,7 @@
         if (two) { q += K; Hr[q] = (br * Xr[j] + bi * Xi[j]) * s; Hi[q] = (bi * Xr[j] - br * Xi[j]) * s; }
       }
     }
-    return { M, K, Hr, Hi, rate: fs / N, clip: clip / x.length, peak };
+    return { M, K, Hr, Hi, out, rate: fs / N, clip: clip / x.length, peak };
   }
 
   /** Repairs dropped or repeated audio blocks (seen as a sudden delay step) and
@@ -619,13 +624,37 @@
    *      2023, 10.3390/s23156681) of the 8-20 Hz band. Unlike the main method this
    *  never uses the 1-8 Hz waveform. Returns the correlation at the proposed period
    *  and the best one anywhere, for the better of the two measures. */
+  /** Some phones make noise in a strict rhythm (an iPhone 12 Pro Max: 3.03 bursts a second; every
+   *  second, third and fourth burst passes for 91, 61 and 45 bpm). It is found in the sound just
+   *  outside the probe, where no echo can be, as a comb of exact lines. Returns its rate in Hz or 0. */
+  function machinePulse(out, rate) {
+    const M = out.length, h = Math.round(0.75 * rate), c = new Float64Array(M + 1), y = new Float64Array(M);
+    if (M < 8 * rate) return { hz: 0, clear: 0 };
+    for (let i = 0; i < M; i++) c[i + 1] = c[i] + out[i];
+    for (let i = 0; i < M; i++) { const a = Math.max(0, i - h), b = Math.min(M, i + h + 1); y[i] = out[i] - (c[b] - c[a]) / (b - a); }
+    const lim = 3 * 1.4826 * median(Array.from(y, Math.abs)); for (let i = 0; i < M; i++) y[i] = clamp(y[i], -lim, lim) * (0.5 - 0.5 * Math.cos(TAU * (i + 0.5) / M));
+    let L = 1; while (L < 8 * M) L *= 2; const re = new Float64Array(L), im = new Float64Array(L); re.set(y); fft(re, im);
+    const df = rate / L, P = new Float64Array(Math.ceil(12.5 / df)); for (let i = 0; i < P.length; i++) P[i] = re[i] * re[i] + im[i] * im[i];
+    const med = median(Array.from(P.subarray(Math.round(1.2 / df)))) + 1e-30, at = f => Math.log(P[Math.round(f / df)] / med + 1e-3);
+    let best = { hz: 0, clear: -1e9 };
+    for (let f = 1.9; f <= 6; f += 0.0025) { const H = Math.min(4, Math.floor(12.2 / f)); let v = 0; for (let k = 1; k <= H; k++) v += Math.min(4, at(k * f)); v /= Math.sqrt(H); if (v > best.clear) best = { hz: f, clear: v }; }
+    return best;
+  }
+  /** Takes exactly these frequencies out of a signal and leaves everything else. */
+  function withoutPulse(y, hz, rate) {
+    if (!hz) return y; const M = y.length, m = mean(y), z = Float64Array.from(y, v => v - m);
+    for (let k = 1; k * hz < 12.2; k++) { let a = 0, b = 0; const w = TAU * k * hz / rate; for (let i = 0; i < M; i++) { a += z[i] * Math.cos(w * i); b += z[i] * Math.sin(w * i); } a *= 2 / M; b *= 2 / M; for (let i = 0; i < M; i++) z[i] -= a * Math.cos(w * i) + b * Math.sin(w * i); }
+    return z;
+  }
+
   const EV_BPM = Array.from({ length: 81 }, (_, i) => 45 + i);
-  function secondOpinion(taps, rate, T0, o) {
+  function secondOpinion(taps, rate, T0, o, pulses) {
+    const clean = y => pulses.reduce((q, hz) => withoutPulse(q, hz, rate), y);
     const M = taps[0].zr.length, E = taps.map(t => { const a = bandpass(t.zr, rate, 0.25, 3), b = bandpass(t.zi, rate, 0.25, 3); let e = 0; for (let i = 0; i < M; i++) e += a[i] * a[i] + b[i] * b[i]; return e; });
     const best = E.map((e, i) => [e, i]).sort((a, b) => b[0] - a[0]).slice(0, 4).map(x => taps[x[1]]);
     const lo = Math.floor(rate * 60 / o.maxBpm), hi = Math.ceil(rate * 60 / o.minBpm), box = (x, h) => { const c = new Float64Array(M + 1), y = new Float64Array(M); for (let i = 0; i < M; i++) c[i + 1] = c[i] + x[i]; for (let i = 0; i < M; i++) { const a = Math.max(0, i - h), b = Math.min(M, i + h + 1); y[i] = (c[b] - c[a]) / (b - a); } return y; };
-    const sharp = t => { const a = bandpass(t.zr, rate, 0, 12), b = bandpass(t.zi, rate, 0, 12), y = new Float64Array(M); for (let i = 2; i < M - 2; i++) y[i] = Math.hypot(a[i + 2] - 2 * a[i] + a[i - 2], b[i + 2] - 2 * b[i] + b[i - 2]); const l = box(y.map(v => v * v), Math.round(rate)); return bandpass(y.map((v, i) => v / Math.sqrt(l[i] + 1e-30)), rate, 0.7, 6); };
-    const power = t => { const a = bandpass(t.zr, rate, 8, 20), b = bandpass(t.zi, rate, 8, 20), y = box(a.map((v, i) => v * v + b[i] * b[i]), Math.round(0.2 * rate)); return bandpass(y.map(v => Math.log(v + 1e-30)), rate, 0.7, 5); };
+    const sharp = t => { const a = bandpass(t.zr, rate, 0, 12), b = bandpass(t.zi, rate, 0, 12), y = new Float64Array(M); for (let i = 2; i < M - 2; i++) y[i] = Math.hypot(a[i + 2] - 2 * a[i] + a[i - 2], b[i + 2] - 2 * b[i] + b[i - 2]); const l = box(y.map(v => v * v), Math.round(rate)); return bandpass(clean(y.map((v, i) => v / Math.sqrt(l[i] + 1e-30))), rate, 0.7, 6); };
+    const power = t => { const a = bandpass(t.zr, rate, 8, 20), b = bandpass(t.zi, rate, 8, 20), y = box(a.map((v, i) => v * v + b[i] * b[i]), Math.round(0.2 * rate)); return bandpass(clean(y.map(v => Math.log(v + 1e-30))), rate, 0.7, 5); };
     let out = { at: 0, top: 0, hr: NaN }; const curves = [];
     for (const f of [sharp, power]) {
       const R = new Float64Array(hi + 1); for (const t of best) { const y = f(t), c = acf(y, 0, M, lo, hi); for (let l = lo; l <= hi; l++) R[l] += c[l] / best.length; }
@@ -645,7 +674,8 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     // Presence limits: empty rooms stay below ratio 4.1, people measured 15 and up (breath held: 4.5 to 200)
     // HRV also needs a full minute, and few beat-to-beat jumps above 20% (the usual sign of misplaced beats)
     hrSeconds: 25, hrvSeconds: 55, hrvJumps: 0.05,
-    pRatio: 6, pNear: 3, pFar: 1, pSize: -70, pSizeClose: -58, minPresent: 10, mustBeThereNow: false
+    pRatio: 6, pNear: 3, pFar: 1, pSize: -70, pSizeClose: -58, minPresent: 10, mustBeThereNow: false,
+    pulseMin: 2.5, pulseHz: 0 // a weak sign is enough: taking out a few exact frequencies hardly changes the sharpness measures. Never do it to the main waveform: around a jolt that creates a false rhythm (88 bpm in an empty room)
   };
 
   function analyze(audio, probe, options) {
@@ -698,6 +728,7 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     if (near < 0) near = mv.indexOf(mMax);
     res.range = ranges[near];
     if (res.range > o.rMax) { reasons.push('too-far'); return res; } // nothing moving within reach
+    const pulse = res.pulse = machinePulse(F.out, rate), pulses = [...(o.pulseHz ? [o.pulseHz] : []), ...(pulse.clear >= o.pulseMin && !(Math.abs(pulse.hz - o.pulseHz) < 0.03) ? [pulse.hz] : [])];
     // Every range up to just behind the nearest mover is a candidate. The chest may
     // echo less than the abdomen, so rank by heartbeat rhythm, not by echo power.
     const W = Math.round(2 * rate), cand = [], near2 = res.range;
@@ -757,7 +788,7 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     H.rmssdRaw = H.rmssd; H.sdnnRaw = H.sdnn; H.rmssd = fixv(H.rmssd, 6); H.sdnn = fixv(H.sdnn, 2);
     res.hr = H.n >= 5 ? H.hr : 60 * rate / track.T0;
     res.score = res.explained + res.strength;
-    res.second = secondOpinion(T.taps.filter(t => t.range <= o.rMax + 1e-9), rate, 60 * rate / res.hr, o);
+    res.second = secondOpinion(T.taps.filter(t => t.range <= o.rMax + 1e-9), rate, 60 * rate / res.hr, o, pulses);
     { // how well each heart rate fits this piece, for following it over time
       const at = (R, rt) => EV_BPM.map(b => { const l = 60 * rt / b, j = Math.floor(l); return R[j] === undefined || R[j + 1] === undefined ? 0 : R[j] + (l - j) * (R[j + 1] - R[j]); });
       res.evidence = [at(track.avg, track.avgRate), ...res.second.curves.map(c => at(c, rate))]; delete res.second.curves; }
@@ -826,7 +857,8 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
   /** Decides what a constant reading shows. Times in seconds of recorded sound.
    *  quick(t, check) every half second, heart(t, result) after each longer piece. */
   function makeLive() {
-    const S = { state: 'starting', hr: NaN, sure: 0, since: NaN, hrv: null, weak: false }; let low = 0, high = 0, tr = null, slow = 0, mach = 0, steps = 0, sizes = [], hrvAt = -1e9;
+    // pulseHz: strict rhythm of this phone's own noise, once three pieces agree on it
+    const S = { state: 'starting', hr: NaN, sure: 0, since: NaN, hrv: null, weak: false, pulseHz: 0 }, pulses = []; let told = false, missed = false, low = 0, high = 0, tr = null, slow = 0, mach = 0, steps = 0, sizes = [], hrvAt = -1e9;
     const clear = () => { S.hr = NaN; S.sure = 0; S.hrv = null; S.weak = S.faint = S.known = false; tr = makeTracker(); mach = steps = 0; sizes = []; };
     const arrive = t => { clear(); S.state = 'person'; S.since = t; }, leave = () => { clear(); S.state = 'nobody'; S.since = NaN; slow = 0; }; clear();
     S.quick = (t, q) => {
@@ -841,12 +873,20 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
       return S;
     };
     S.heart = (t, r, since) => { // since: start of the stay this piece belongs to
+      if (r.pulse && r.pulse.clear >= DEFAULTS.pulseMin) {
+        pulses.push(r.pulse.hz); if (pulses.length > 30) pulses.shift(); let b = 0;
+        for (const p of pulses) { const g = pulses.filter(q => Math.abs(q - p) < 0.03); if (g.length >= 3 && g.length > b) { b = g.length; S.pulseHz = median(g); } }
+        if (S.pulseHz && !told) { told = true; if (missed) { tr = makeTracker(); steps = 0; S.hr = NaN; S.hrv = null; } } // earlier pieces still held the noise: start afresh
+      }
       if (r.seen) { slow = r.seen === 'here' ? 0 : slow + (r.seen === 'left' ? 2 : 1); if (S.state === 'person' && slow >= 2) { const k = slow; leave(); slow = k; } }
+      if (r.pulse && !(r.pulse.clear >= DEFAULTS.pulseMin) && !S.pulseHz) missed = true;
       if (S.maybe && r.seen === 'here' && r.surely) { arrive(t - 1); return S; }
       if (S.state !== 'person' || since !== S.since) return S;
       if (r.surely) S.known = true;
       mach = r.machine ? mach + 1 : Math.max(0, mach - 1);
-      steps++; const h = tr.step(r.evidence && !r.machine && r.snr >= DEFAULTS.minSnr ? r.evidence : null); S.sure = h.sure;
+      steps++;
+      // Under 20 s the phone's own regular noise cannot be recognised reliably, so the sharpness measures wait
+      const ev = r.evidence && !r.machine && r.snr >= DEFAULTS.minSnr ? r.duration >= 19.5 ? r.evidence : [r.evidence[0], r.evidence[1].map(() => 0), r.evidence[2].map(() => 0)] : null, h = tr.step(ev); S.sure = h.sure;
       S.hr = !S.weak && S.known && steps >= 3 && mach < 2 && h.sure >= (isFinite(S.hr) ? 0.7 : S.faint ? 0.93 : 0.85) ? h.hr : NaN;
       if (!isFinite(S.hr) || (S.hrv && Math.abs(S.hrv.hr - S.hr) > 8)) S.hrv = null;
       return S;
@@ -880,5 +920,5 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     return { matched: err.length, medianAbsMs: median(err), p90AbsMs: quantile(err, 0.9), meanAbsMs: mean(err), alignMs: best.s, offsetMs: best.off, pairs, est: hrv(est, ok), ref: hrv(ref) };
   }
 
-  return { VERSION, N, C_AIR, DEFAULTS, makeProbe, channelFrames, repairTimeline, linkQuality, rangeTaps, quickCheck, QUICK, makeTracker, makeLive, analyze, hrv, compareIbi, bandpass, fft, circleFit, median, quantile };
+  return { VERSION, N, C_AIR, DEFAULTS, makeProbe, channelFrames, repairTimeline, linkQuality, rangeTaps, quickCheck, machinePulse, QUICK, makeTracker, makeLive, analyze, hrv, compareIbi, bandpass, fft, circleFit, median, quantile };
 });
