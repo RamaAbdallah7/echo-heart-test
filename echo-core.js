@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.5.2';
+  const VERSION = '0.6.0';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -487,7 +487,7 @@
     const alts = peaks.filter(l => B[l] >= 0.35 * mx).sort((x, y) => B[y] - B[x]).slice(0, 4);
     const wide = new Float64Array(full.length); // back to the full rate
     for (let i = 0; i < full.length; i++) wide[i] = 2 * local[Math.min(M - 1, i >> 1)];
-    return { T0: 2 * L0, alts: alts.map(l => 2 * l), local: wide, strength: mean(path.map((l, i) => Math.max(...[-1, 0, 1].map(d => R[i][clamp(l + d, lo, hi)])))) };
+    return { avg, avgRate: rate, T0: 2 * L0, alts: alts.map(l => 2 * l), local: wide, strength: mean(path.map((l, i) => Math.max(...[-1, 0, 1].map(d => R[i][clamp(l + d, lo, hi)])))) };
   }
 
   // ---------- individual beats ----------
@@ -619,19 +619,20 @@
    *      2023, 10.3390/s23156681) of the 8-20 Hz band. Unlike the main method this
    *  never uses the 1-8 Hz waveform. Returns the correlation at the proposed period
    *  and the best one anywhere, for the better of the two measures. */
+  const EV_BPM = Array.from({ length: 81 }, (_, i) => 45 + i);
   function secondOpinion(taps, rate, T0, o) {
     const M = taps[0].zr.length, E = taps.map(t => { const a = bandpass(t.zr, rate, 0.25, 3), b = bandpass(t.zi, rate, 0.25, 3); let e = 0; for (let i = 0; i < M; i++) e += a[i] * a[i] + b[i] * b[i]; return e; });
     const best = E.map((e, i) => [e, i]).sort((a, b) => b[0] - a[0]).slice(0, 4).map(x => taps[x[1]]);
     const lo = Math.floor(rate * 60 / o.maxBpm), hi = Math.ceil(rate * 60 / o.minBpm), box = (x, h) => { const c = new Float64Array(M + 1), y = new Float64Array(M); for (let i = 0; i < M; i++) c[i + 1] = c[i] + x[i]; for (let i = 0; i < M; i++) { const a = Math.max(0, i - h), b = Math.min(M, i + h + 1); y[i] = (c[b] - c[a]) / (b - a); } return y; };
     const sharp = t => { const a = bandpass(t.zr, rate, 0, 12), b = bandpass(t.zi, rate, 0, 12), y = new Float64Array(M); for (let i = 2; i < M - 2; i++) y[i] = Math.hypot(a[i + 2] - 2 * a[i] + a[i - 2], b[i + 2] - 2 * b[i] + b[i - 2]); const l = box(y.map(v => v * v), Math.round(rate)); return bandpass(y.map((v, i) => v / Math.sqrt(l[i] + 1e-30)), rate, 0.7, 6); };
     const power = t => { const a = bandpass(t.zr, rate, 8, 20), b = bandpass(t.zi, rate, 8, 20), y = box(a.map((v, i) => v * v + b[i] * b[i]), Math.round(0.2 * rate)); return bandpass(y.map(v => Math.log(v + 1e-30)), rate, 0.7, 5); };
-    let out = { at: 0, top: 0, hr: NaN };
+    let out = { at: 0, top: 0, hr: NaN }; const curves = [];
     for (const f of [sharp, power]) {
       const R = new Float64Array(hi + 1); for (const t of best) { const y = f(t), c = acf(y, 0, M, lo, hi); for (let l = lo; l <= hi; l++) R[l] += c[l] / best.length; }
-      let k = lo; for (let l = lo; l <= hi; l++) if (R[l] > R[k]) k = l; let at = -1; for (let l = Math.max(lo, Math.floor(T0 * 0.95)); l <= Math.min(hi, Math.ceil(T0 * 1.05)); l++) at = Math.max(at, R[l]);
+      curves.push(R); let k = lo; for (let l = lo; l <= hi; l++) if (R[l] > R[k]) k = l; let at = -1; for (let l = Math.max(lo, Math.floor(T0 * 0.95)); l <= Math.min(hi, Math.ceil(T0 * 1.05)); l++) at = Math.max(at, R[l]);
       if (at > out.at) out = { at, top: R[k], hr: 60 * rate / k };
     }
-    return out;
+    out.curves = curves; return out;
   }
 
   // ---------- full analysis ----------
@@ -652,7 +653,7 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     const res = { version: VERSION, ok: false, hrOk: false, hrvOk: false, reasons, hr: NaN, hrv: null, beats: [], ibi: [], ibiOk: [] };
     const F = channelFrames(audio, probe);
     res.duration = audio.length / probe.fs; res.frameRate = F.rate; res.clip = F.clip; res.peak = F.peak;
-    if (F.M < 8 * F.rate || (o.present && !o.mustBeThereNow && res.duration < o.hrSeconds)) { reasons.push('too-short'); return res; }
+    if (F.M < 8 * F.rate || (o.present && !o.mustBeThereNow && !o.live && res.duration < o.hrSeconds)) { reasons.push('too-short'); return res; }
     res.link = linkQuality(F, probe);
     if (!(res.link.snrDb > 10) || res.link.usableTones < 8) { reasons.push('no-probe'); return res; }
     const fix = repairTimeline(F, probe);
@@ -665,6 +666,12 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
       const V = presence(T.low, T.taps, rate, o, T.direct), on = V.map(v => (v.ok || !!v.bridged) && !(o.clearOnly && v.carried)); res.presence = V;
       let best = null; for (let i = 0; i < on.length; i++) { if (!on[i]) continue; let e = i; while (e + 1 < on.length && on[e + 1]) e++; if (!best || e - i > best[1] - best[0]) best = [i, e]; i = e; }
       res.here = on.length > 0 && on[on.length - 1];
+      if (o.live) {
+        res.surely = on.some(Boolean); // seen by the strict rules at least once
+        const n = V.length, few = V.slice(-3), near = V.filter(v => v.ok && v.near > o.pNear).map(v => v.size), own = near.length ? median(near) : -Infinity;
+        res.seen = few.every(v => v.near <= o.pNear && v.size < own - 6) ? 'left' : few.some((v, i) => on[n - few.length + i] || v.strong) ? 'here' : few.every(v => v.ratio > o.pRatio && v.near > o.pNear) ? 'too-far' : 'nobody';
+      }
+      else {
       if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && (V.filter(v => v.close).length > V.length / 2 || (o.mustBeThereNow && V.slice(-2).every(v => v.strong && v.near <= 0.5))) ? 'too-close' : V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
       // After somebody leaves, the room settles with movement far below that of a body
       const lev = median(V.slice(best[0], best[1] + 1).map(v => v.ratio));
@@ -679,6 +686,7 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
       const a = best[0] === 0 ? 0 : V[best[0]].t + 5, b = best[1] === on.length - 1 ? res.duration : V[best[1]].t - 1; // 1 s less: movement is smeared slightly past the moment of leaving
       if (b - a < (o.mustBeThereNow ? o.minPresent : o.hrSeconds)) { reasons.push('left'); return res; }
       if (!whole) { const cut = analyze(audio.subarray(Math.round(a * probe.fs), Math.round(b * probe.fs)), probe, Object.assign({}, options, { present: true })); return Object.assign(cut, { presence: V, here: res.here, recordedS: res.duration, startS: a, cropped: true }); }
+      }
     }
     // White phase noise fills both bands in a known ratio, so the quiet 18-40 Hz
     // band tells how much of the 'heartbeat' band is only noise.
@@ -750,7 +758,10 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     res.hr = H.n >= 5 ? H.hr : 60 * rate / track.T0;
     res.score = res.explained + res.strength;
     res.second = secondOpinion(T.taps.filter(t => t.range <= o.rMax + 1e-9), rate, 60 * rate / res.hr, o);
-    const machine = res.periodCv < (res.strength > 0.9 ? o.minCvStrong : o.minCv); // no living heart is this regular
+    { // how well each heart rate fits this piece, for following it over time
+      const at = (R, rt) => EV_BPM.map(b => { const l = 60 * rt / b, j = Math.floor(l); return R[j] === undefined || R[j + 1] === undefined ? 0 : R[j] + (l - j) * (R[j + 1] - R[j]); });
+      res.evidence = [at(track.avg, track.avgRate), ...res.second.curves.map(c => at(c, rate))]; delete res.second.curves; }
+    const machine = res.machine = res.periodCv < (res.strength > 0.9 ? o.minCvStrong : o.minCv); // no living heart is this regular
     // In a short piece a faint heartbeat needs a much clearer rhythm: chance rhythms on a real phone reached 0.83
     const need = res.snr < o.strongSnr && res.duration < 40 ? Math.max(o.hrScore, o.weakScoreShort) : o.hrScore;
     // A live number comes from a short piece, so the second method must agree with it. A full
@@ -761,12 +772,90 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     res.hrv = H; res.ok = res.hrOk;
     // The carried-on stretch may be blurred. If it spoils the reading, judge only the part where the
     // person was seen clearly; that part has to pass every check by itself.
-    if (!res.hrOk && !machine && !o.present && !o.mustBeThereNow && !o.clearOnly && res.presence.some(v => v.carried)) {
+    if (!res.hrOk && !machine && !o.present && !o.live && !o.mustBeThereNow && !o.clearOnly && res.presence.some(v => v.carried)) {
       const c = analyze(audio, probe, Object.assign({}, options, { clearOnly: true })); if (c.hrOk) return c;
     }
     if (!res.hrOk) reasons.push(machine ? 'machine-rhythm' : res.snr < o.minSnr ? 'no-motion' : 'weak-heartbeat');
     else if (!res.hrvOk) reasons.push((H.n < o.hrvBeats || res.duration < o.hrvSeconds) && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage ? 'few-beats' : 'hrv-quality');
     return res;
+  }
+
+  // ---------- constant reading ----------
+  /** Is anybody there right now? Needs only 3 s of sound. Movement within reach is measured as
+   *  the change between neighbouring tenths of a second, relative to the direct sound (dB). The
+   *  slow drift of speaker and microphone hardly counts that way. Real Galaxy A71: empty room
+   *  -76 at most, a person at 20 cm -73 or more, at 10 cm -67 or more. */
+  const QUICK = { seconds: 3, on: -71.5, off: -74, weak: -65, overOn: 5, overOff: 3 }; // over: dB above this device's own noise
+  function quickCheck(audio, probe) {
+    const F = channelFrames(audio, probe), M = F.M, D = Math.max(2, Math.round(0.096 * F.rate));
+    if (M < 6 * D) return { size: NaN, snrDb: NaN };
+    const snrDb = linkQuality(F, probe).snrDb; if (!(snrDb > 10)) return { size: NaN, snrDb };
+    repairTimeline(F, probe);
+    const T = rangeTaps(F, probe, [0.1, 0.13, 0.16, 0.2, 0.24, 0.28, 0.32, 0.36, 0.4]);
+    const e = T.taps.map(t => { const a = new Float64Array(M + 1), b = new Float64Array(M + 1); for (let i = 0; i < M; i++) { a[i + 1] = a[i] + t.zr[i]; b[i + 1] = b[i] + t.zi[i]; } let q = 0, n = 0; for (let i = D; i + D <= M; i++) { q += ((a[i + D] - 2 * a[i] + a[i - D]) / D) ** 2 + ((b[i + D] - 2 * b[i] + b[i - D]) / D) ** 2; n++; }
+      // This device's own noise, from differences too fast for any body; white noise would give 1/3 of its power times 1/D
+      const w = []; for (let i = 4; i < M; i++) w.push((t.zr[i] - 2 * t.zr[i - 2] + t.zr[i - 4]) ** 2 + (t.zi[i] - 2 * t.zi[i - 2] + t.zi[i - 4]) ** 2);
+      return { e: q / n, noise: median(w) / Math.LN2 / 3 / D * 1.5 }; }), top = e.reduce((x, y) => y.e > x.e ? y : x);
+    return { size: 10 * Math.log10(top.e / (T.direct * T.direct) + 1e-30), over: 10 * Math.log10(top.e / (top.noise + 1e-300)), snrDb };
+  }
+
+  /** Follows the heart rate over time (hidden Markov model over 45 to 125 bpm). Every piece says
+   *  how well each rate fits; a heart cannot jump, so neighbouring pieces have to tell one story.
+   *  The sharpness evidence counts only where both of its measures exceed chance at the same rate. */
+  function makeTracker() {
+    const G = EV_BPM.length; let p = new Float64Array(G).fill(1 / G);
+    return {
+      step(ev) {
+        const n = new Float64Array(G); let s = 0;
+        for (let i = 0; i < G; i++) for (let d = -8; d <= 8; d++) { const j = i + d; if (j >= 0 && j < G) n[j] += p[i] * Math.exp(-Math.abs(d) / 0.7); }
+        for (const v of n) s += v; for (let i = 0; i < G; i++) n[i] = 0.98 * n[i] / s + 0.02 / G;
+        if (ev) {
+          const at = (c, i) => i >= 0 && i < G ? ev[c][i] : -1, m3 = (c, i) => Math.max(at(c, i - 1), at(c, i), at(c, i + 1));
+          const own = (c, i) => m3(c, i) - 0.8 * Math.max(0, at(c, 2 * (EV_BPM[0] + i) - EV_BPM[0])); // half the true rate fits as well: do not count that
+          const L = EV_BPM.map((_, i) => 6 * (m3(0, i) + 2 * Math.max(0, Math.min(own(1, i), own(2, i)) - 0.1))), mx = Math.max(...L);
+          s = 0; for (let i = 0; i < G; i++) { n[i] *= Math.exp(L[i] - mx); s += n[i]; } for (let i = 0; i < G; i++) n[i] /= s;
+        }
+        p = n; let bi = 0, bv = -1; const mass = i => { let v = 0; for (let d = -5; d <= 5; d++) if (i + d >= 0 && i + d < G) v += p[i + d]; return v; };
+        for (let i = 0; i < G; i++) { const v = mass(i); if (v > bv) { bv = v; bi = i; } }
+        let a = 0; for (let d = -5; d <= 5; d++) if (bi + d >= 0 && bi + d < G) a += p[bi + d] * EV_BPM[bi + d];
+        return { hr: a / bv, sure: bv };
+      }
+    };
+  }
+
+  /** Decides what a constant reading shows. Times in seconds of recorded sound.
+   *  quick(t, check) every half second, heart(t, result) after each longer piece. */
+  function makeLive() {
+    const S = { state: 'starting', hr: NaN, sure: 0, since: NaN, hrv: null, weak: false }; let low = 0, high = 0, tr = null, slow = 0, mach = 0, steps = 0, sizes = [], hrvAt = -1e9;
+    const clear = () => { S.hr = NaN; S.sure = 0; S.hrv = null; S.weak = S.faint = S.known = false; tr = makeTracker(); mach = steps = 0; sizes = []; };
+    const arrive = t => { clear(); S.state = 'person'; S.since = t; }, leave = () => { clear(); S.state = 'nobody'; S.since = NaN; slow = 0; }; clear();
+    S.quick = (t, q) => {
+      if (!isFinite(q.size)) { if (++low >= 4) { leave(); S.state = 'no-sound'; } return S; }
+      if (S.state === 'no-sound') S.state = 'starting';
+      low = q.size < QUICK.off || q.over < QUICK.overOff ? low + (q.size < QUICK.off ? 1 : 0.67) : 0; high = q.size > QUICK.on && q.over > QUICK.overOn ? high + 1 : 0;
+      if (S.state === 'person') { sizes.push(q.size); if (sizes.length > 40) sizes.shift(); if (low >= 2) leave(); else { const m = median(sizes); S.weak = sizes.length >= 10 && m < QUICK.weak; S.faint = m < QUICK.weak + 5; } }
+      else if (high >= 2 && slow < 2) arrive(t - 1); else if (low >= 2) { S.state = 'nobody'; slow = 0; }
+      S.maybe = S.state !== 'person' && high >= 2; // something moves, but the longer check said it is no person: ask that check again
+      if (S.weak) S.hr = NaN;
+      if (t - hrvAt > 40) S.hrv = null;
+      return S;
+    };
+    S.heart = (t, r, since) => { // since: start of the stay this piece belongs to
+      if (r.seen) { slow = r.seen === 'here' ? 0 : slow + (r.seen === 'left' ? 2 : 1); if (S.state === 'person' && slow >= 2) { const k = slow; leave(); slow = k; } }
+      if (S.maybe && r.seen === 'here' && r.surely) { arrive(t - 1); return S; }
+      if (S.state !== 'person' || since !== S.since) return S;
+      if (r.surely) S.known = true;
+      mach = r.machine ? mach + 1 : Math.max(0, mach - 1);
+      steps++; const h = tr.step(r.evidence && !r.machine && r.snr >= DEFAULTS.minSnr ? r.evidence : null); S.sure = h.sure;
+      S.hr = !S.weak && S.known && steps >= 3 && mach < 2 && h.sure >= (isFinite(S.hr) ? 0.7 : S.faint ? 0.93 : 0.85) ? h.hr : NaN;
+      if (!isFinite(S.hr) || (S.hrv && Math.abs(S.hrv.hr - S.hr) > 8)) S.hrv = null;
+      return S;
+    };
+    S.variability = (t, r, since) => { // a longer piece; every check for HRV stays as strict as in a full recording
+      if (S.state === 'person' && since === S.since && r.hrvOk && isFinite(S.hr) && Math.abs(r.hr - S.hr) <= 5) { S.hrv = { rmssd: r.hrv.rmssd, sdnn: r.hrv.sdnn, hr: r.hr }; hrvAt = t; }
+      return S;
+    };
+    return S;
   }
 
   // ---------- comparison with a reference device ----------
@@ -791,5 +880,5 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     return { matched: err.length, medianAbsMs: median(err), p90AbsMs: quantile(err, 0.9), meanAbsMs: mean(err), alignMs: best.s, offsetMs: best.off, pairs, est: hrv(est, ok), ref: hrv(ref) };
   }
 
-  return { VERSION, N, C_AIR, DEFAULTS, makeProbe, channelFrames, repairTimeline, linkQuality, rangeTaps, analyze, hrv, compareIbi, bandpass, fft, circleFit, median, quantile };
+  return { VERSION, N, C_AIR, DEFAULTS, makeProbe, channelFrames, repairTimeline, linkQuality, rangeTaps, quickCheck, QUICK, makeTracker, makeLive, analyze, hrv, compareIbi, bandpass, fft, circleFit, median, quantile };
 });
