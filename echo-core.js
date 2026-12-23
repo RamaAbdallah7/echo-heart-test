@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.5.1';
+  const VERSION = '0.5.2';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -368,6 +368,11 @@
     // Somebody clearly seen in at least half of this recording stays "there" through a borderline moment while the
     // movement is still far stronger than an empty room (real Galaxy A71: person -35 to -65 dB, empty -64 to -78 dB)
     if (out.filter(v => v.ok).length >= out.length / 2) for (const v of out) if (!v.ok && v.ratio > o.pRatio && v.far > o.pFar && v.near > 0.3 && v.size > o.pSizeClose) { v.ok = true; v.close = false; }
+    // After 12 s of a clearly seen person, equally strong movement that carries on without a gap is the
+    // same person, even when most of it now comes from right next to the phone
+    for (const v of out) v.strong = v.ratio > o.pRatio && v.far > o.pFar && v.size > o.pSizeClose;
+    for (let i = 0, n = 0; i < out.length; i++) { n = out[i].ok ? n + 1 : 0; if (n >= 5) while (i + 1 < out.length && !out[i + 1].ok && out[i + 1].strong) { out[++i].ok = out[i].carried = true; out[i].close = false; } }
+    for (let i = out.length - 1, n = 0; i >= 0; i--) { n = out[i].ok ? n + 1 : 0; if (n >= 5) while (i > 0 && !out[i - 1].ok && out[i - 1].strong) { out[--i].ok = out[i].carried = true; out[i].close = false; } }
     for (let i = 1; i < out.length - 1; i++) if (!out[i].ok && out[i - 1].ok && out[i + 1].ok) out[i].bridged = true; // one still moment is not an absence
     return out;
   }
@@ -657,10 +662,10 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     res.driftPpm = T.driftPpm; res.directDb = T.directDb;
     const rate = F.rate, M = F.M;
     if (!o.present) {
-      const V = presence(T.low, T.taps, rate, o, T.direct), on = V.map(v => v.ok || !!v.bridged); res.presence = V;
+      const V = presence(T.low, T.taps, rate, o, T.direct), on = V.map(v => (v.ok || !!v.bridged) && !(o.clearOnly && v.carried)); res.presence = V;
       let best = null; for (let i = 0; i < on.length; i++) { if (!on[i]) continue; let e = i; while (e + 1 < on.length && on[e + 1]) e++; if (!best || e - i > best[1] - best[0]) best = [i, e]; i = e; }
       res.here = on.length > 0 && on[on.length - 1];
-      if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && V.filter(v => v.close).length > V.length / 2 ? 'too-close' : V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
+      if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && (V.filter(v => v.close).length > V.length / 2 || (o.mustBeThereNow && V.slice(-2).every(v => v.strong && v.near <= 0.5))) ? 'too-close' : V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
       // After somebody leaves, the room settles with movement far below that of a body
       const lev = median(V.slice(best[0], best[1] + 1).map(v => v.ratio));
       // (also when it no longer stands out from the speaker and is much smaller than before)
@@ -754,6 +759,11 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, 
     res.hrOk = res.score >= need && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine && !doubt;
     res.hrvOk = res.hrOk && res.score >= o.hrvScore && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage && H.n >= o.hrvBeats && res.duration >= o.hrvSeconds && res.jumps <= o.hrvJumps;
     res.hrv = H; res.ok = res.hrOk;
+    // The carried-on stretch may be blurred. If it spoils the reading, judge only the part where the
+    // person was seen clearly; that part has to pass every check by itself.
+    if (!res.hrOk && !machine && !o.present && !o.mustBeThereNow && !o.clearOnly && res.presence.some(v => v.carried)) {
+      const c = analyze(audio, probe, Object.assign({}, options, { clearOnly: true })); if (c.hrOk) return c;
+    }
     if (!res.hrOk) reasons.push(machine ? 'machine-rhythm' : res.snr < o.minSnr ? 'no-motion' : 'weak-heartbeat');
     else if (!res.hrvOk) reasons.push((H.n < o.hrvBeats || res.duration < o.hrvSeconds) && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage ? 'few-beats' : 'hrv-quality');
     return res;
