@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.3.0';
+  const VERSION = '0.4.0';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -244,6 +244,21 @@
     return { snrDb: median(s), usableTones: s.filter(v => v > 15).length, tones };
   }
 
+  /** Frequency of a steady interfering tone between 10 and 40 Hz, or 0 if there is none. */
+  function steadyLine(Hr, Hi, M, K, rate) {
+    const n = 2 ** Math.floor(Math.log2(M)), p = new Float64Array(n / 2);
+    for (let j = 1; j < K; j += 4) {
+      const re = new Float64Array(n), im = new Float64Array(n); let a = 0, b = 0;
+      for (let m = 0; m < n; m++) { a += Hr[m * K + j] / n; b += Hi[m * K + j] / n; }
+      for (let m = 0; m < n; m++) { const w = 0.5 - 0.5 * Math.cos(TAU * m / n); re[m] = w * (Hr[m * K + j] - a); im[m] = w * (Hi[m * K + j] - b); }
+      fft(re, im); for (let k = 1; k < n / 2; k++) p[k] += re[k] ** 2 + im[k] ** 2 + re[n - k] ** 2 + im[n - k] ** 2;
+    }
+    const a = Math.ceil(10 * n / rate), b = Math.min(n / 2 - 2, Math.floor(40 * n / rate)); let k = a; for (let i = a; i <= b; i++) if (p[i] > p[k]) k = i;
+    if (!(p[k] > 100 * median(p.slice(a, b)))) return 0;
+    const l = Math.sqrt(p[k - 1]), c = Math.sqrt(p[k]), h = Math.sqrt(p[k + 1]); // Hann-window peak between bins
+    return (k + (h > l ? (2 * h - c) / (c + h) : -(2 * l - c) / (c + l))) * rate / n;
+  }
+
   // ---------- range taps ----------
   function rangeTaps(F, probe, ranges) {
     const { M, K, Hr, Hi } = F, { kLo, kHi, fs } = probe;
@@ -315,8 +330,18 @@
       const c = a * ra / e, s = -b * ra / e;
       for (let j = 0, q = m * K; j < K; j++, q++) { const r = Hr[q], i = Hi[q]; Hr[q] = r * c - i * s; Hi[q] = r * s + i * c; }
     }
+    // Some phones add a steady tone to their own sound (16 Hz on a Galaxy A71). Follow
+    // any such line above the heart band and subtract it from every frame.
+    const line = steadyLine(Hr, Hi, M, K, F.rate);
+    if (line) for (let j = 0; j < K; j++) for (const y of [Hr, Hi]) {
+      const u = new Float64Array(M), v = new Float64Array(M); let m0 = 0; for (let m = 0; m < M; m++) m0 += y[m * K + j] / M;
+      const L = Math.min(Math.round(2 * F.rate), M >> 1); let a = 0, b = 0;
+      for (let m = 0; m < M; m++) { u[m] = (y[m * K + j] - m0) * Math.cos(TAU * line / F.rate * m); v[m] = (y[m * K + j] - m0) * Math.sin(TAU * line / F.rate * m); }
+      const su = new Float64Array(M + 1), sv = new Float64Array(M + 1); for (let m = 0; m < M; m++) { su[m + 1] = su[m] + u[m]; sv[m + 1] = sv[m] + v[m]; }
+      for (let m = 0; m < M; m++) { const s = clamp(m - (L >> 1), 0, M - L); a = (su[s + L] - su[s]) * 2 / L; b = (sv[s + L] - sv[s]) * 2 / L; y[m * K + j] -= a * Math.cos(TAU * line / F.rate * m) + b * Math.sin(TAU * line / F.rate * m); }
+    }
     const driftPpm = M > 1 ? drift / (TAU * probe.fc * (M - 1) / F.rate) * 1e6 : 0;
-    return { low: [0.02, 0.04, 0.06].map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })), directDb: 10 * Math.log10(pv * (64 * N * N) / (ws * ws) + 1e-30), driftPpm, taps: ranges.map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })) };
+    return { direct: ra, line, low: [0.02, 0.04, 0.06].map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })), directDb: 10 * Math.log10(pv * (64 * N * N) / (ws * ws) + 1e-30), driftPpm, taps: ranges.map(r => ({ range: r, ...tap(d0 + 2 * r / C_AIR * fs) })) };
   }
 
   // ---------- is anybody there? ----------
@@ -324,17 +349,21 @@
    *  leaves only noise. Checked in 4 s windows, independently of any rhythm:
    *  ratio = slow movement within reach / movement expected from noise alone,
    *  near  = the same against the speaker itself (rejects sound-processing effects),
-   *  far   = the same against anything behind the person's place. */
-  function presence(low, taps, rate, o) {
+   *  far   = the same against anything behind the person's place.
+   *  Phones put the speaker next to the microphone, so their own slow drift can
+   *  match a weak echo. Breathing is then recognised by its size: 'size' is the
+   *  movement relative to the direct sound. */
+  function presence(low, taps, rate, o, direct) {
     const W = Math.round(4 * rate), hop = Math.round(2 * rate), M = taps[0].zr.length, out = [];
-    const prep = t => ({ range: t.range, r: bandpass(t.zr, rate, 0, 3), i: bandpass(t.zi, rate, 0, 3), a: bandpass(t.zr, rate, 18, 40), b: bandpass(t.zi, rate, 18, 40) });
+    const prep = t => ({ range: t.range, r: bandpass(t.zr, rate, 0.25, 3), i: bandpass(t.zi, rate, 0.25, 3), a: bandpass(t.zr, rate, 18, 40), b: bandpass(t.zi, rate, 18, 40) });
     const L = low.map(prep), T = taps.map(prep);
-    const power = (t, s) => { let mr = 0, mi = 0, e = 0, n = 0; for (let k = s; k < s + W; k++) { mr += t.r[k] / W; mi += t.i[k] / W; } for (let k = s; k < s + W; k++) { e += (t.r[k] - mr) ** 2 + (t.i[k] - mi) ** 2; n += t.a[k] ** 2 + t.b[k] ** 2; } return { range: t.range, e, n: n * 3 / 22 }; };
+    const power = (t, s) => { let mr = 0, mi = 0, e = 0, n = 0; for (let k = s; k < s + W; k++) { mr += t.r[k] / W; mi += t.i[k] / W; } for (let k = s; k < s + W; k++) { e += (t.r[k] - mr) ** 2 + (t.i[k] - mi) ** 2; n += t.a[k] ** 2 + t.b[k] ** 2; } return { range: t.range, e, n: n * 2.75 / 22 }; };
     for (let s = 0; s + W <= M; s += hop) {
       const P = T.map(t => power(t, s)), hit = P.filter(p => p.range <= o.rMax + 1e-9).reduce((a, p) => p.e > a.e ? p : a);
       const nearest = Math.max(...L.map(t => power(t, s).e)), beyond = Math.max(1e-300, ...P.filter(p => p.range > o.rMax + 1e-9).map(p => p.e));
-      const v = { t: s / rate, ratio: hit.e / (hit.n + 1e-300), near: hit.e / (nearest + 1e-300), far: hit.e / beyond };
-      v.ok = v.ratio > o.pRatio && v.near > o.pNear && v.far > o.pFar; out.push(v);
+      const v = { t: s / rate, ratio: hit.e / (hit.n + 1e-300), near: hit.e / (nearest + 1e-300), far: hit.e / beyond, size: 10 * Math.log10(hit.e / W / (direct * direct) + 1e-30) };
+      v.ok = v.ratio > o.pRatio && v.far > o.pFar && (v.near > o.pNear || (v.near > 0.5 && v.size > (hit.range >= 0.139 ? o.pSize : o.pSizeClose)));
+      v.close = !v.ok && nearest > 4 * hit.e && 10 * Math.log10(nearest / W / (direct * direct) + 1e-30) > -50; out.push(v);
     }
     for (let i = 1; i < out.length - 1; i++) if (!out[i].ok && out[i - 1].ok && out[i + 1].ok) out[i].bridged = true; // one still moment is not an absence
     return out;
@@ -580,11 +609,11 @@
     beatLo: 1.0, beatHi: 8,
     minBeatQ: 0.5, relBeatQ: 0.8,
     // Acceptance limits, set from the empty-room and breathing-only tests
-hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.7, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
+hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.7, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
     // Presence limits: empty rooms stay below ratio 4.1, people measured 15 and up (breath held: 4.5 to 200)
     // HRV also needs a full minute, and few beat-to-beat jumps above 20% (the usual sign of misplaced beats)
-    hrvSeconds: 55, hrvJumps: 0.05,
-    pRatio: 6, pNear: 3, pFar: 1, minPresent: 10, mustBeThereNow: false
+    hrSeconds: 25, hrvSeconds: 55, hrvJumps: 0.05,
+    pRatio: 6, pNear: 3, pFar: 1, pSize: -70, pSizeClose: -58, minPresent: 10, mustBeThereNow: false
   };
 
   function analyze(audio, probe, options) {
@@ -592,7 +621,7 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     const res = { version: VERSION, ok: false, hrOk: false, hrvOk: false, reasons, hr: NaN, hrv: null, beats: [], ibi: [], ibiOk: [] };
     const F = channelFrames(audio, probe);
     res.duration = audio.length / probe.fs; res.frameRate = F.rate; res.clip = F.clip; res.peak = F.peak;
-    if (F.M < 8 * F.rate) { reasons.push('too-short'); return res; }
+    if (F.M < 8 * F.rate || (o.present && !o.mustBeThereNow && res.duration < o.hrSeconds)) { reasons.push('too-short'); return res; }
     res.link = linkQuality(F, probe);
     if (!(res.link.snrDb > 10) || res.link.usableTones < 8) { reasons.push('no-probe'); return res; }
     const fix = repairTimeline(F, probe);
@@ -602,18 +631,22 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     res.driftPpm = T.driftPpm; res.directDb = T.directDb;
     const rate = F.rate, M = F.M;
     if (!o.present) {
-      const V = presence(T.low, T.taps, rate, o), on = V.map(v => v.ok || !!v.bridged); res.presence = V;
+      const V = presence(T.low, T.taps, rate, o, T.direct), on = V.map(v => v.ok || !!v.bridged); res.presence = V;
       let best = null; for (let i = 0; i < on.length; i++) { if (!on[i]) continue; let e = i; while (e + 1 < on.length && on[e + 1]) e++; if (!best || e - i > best[1] - best[0]) best = [i, e]; i = e; }
       res.here = on.length > 0 && on[on.length - 1];
-      if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
+      if (!best || (o.mustBeThereNow && !res.here)) { reasons.push(V.length && V.filter(v => v.close).length > V.length / 2 ? 'too-close' : V.length && V.filter(v => v.ratio > o.pRatio && v.near > o.pNear).length > V.length / 2 ? 'too-far' : 'nobody'); return res; }
       // After somebody leaves, the room settles with movement far below that of a body
       const lev = median(V.slice(best[0], best[1] + 1).map(v => v.ratio));
-      if (best[1] < on.length - 1) while (best[1] > best[0] && V[best[1]].ratio < 0.01 * lev) best[1]--;
-      if (best[0] > 0) while (best[0] < best[1] && V[best[0]].ratio < 0.01 * lev) best[0]++;
+      // (also when it no longer stands out from the speaker and is much smaller than before)
+      const clear = V.slice(best[0], best[1] + 1).filter(v => v.near > o.pNear).map(v => v.size), usual = clear.length ? median(clear) : -Infinity;
+      const settling = v => v.ratio < 0.01 * lev || (v.near <= o.pNear && v.size < usual - 6), end = best[1];
+      while (best[1] > best[0] && settling(V[best[1]])) best[1]--;
+      while (best[0] < best[1] && settling(V[best[0]])) best[0]++;
+      if (o.mustBeThereNow && end - best[1] > 1) { res.here = false; reasons.push('nobody'); return res; }
       const whole = best[0] === 0 && best[1] === on.length - 1;
       // Keep only the stretch with a person, without the moments of sitting down or leaving
-      const a = best[0] === 0 ? 0 : V[best[0]].t + 5, b = best[1] === on.length - 1 ? res.duration : V[best[1]].t;
-      if (b - a < o.minPresent) { reasons.push('left'); return res; }
+      const a = best[0] === 0 ? 0 : V[best[0]].t + 5, b = best[1] === on.length - 1 ? res.duration : V[best[1]].t - 1; // 1 s less: movement is smeared slightly past the moment of leaving
+      if (b - a < (o.mustBeThereNow ? o.minPresent : o.hrSeconds)) { reasons.push('left'); return res; }
       if (!whole) { const cut = analyze(audio.subarray(Math.round(a * probe.fs), Math.round(b * probe.fs)), probe, Object.assign({}, options, { present: true })); return Object.assign(cut, { presence: V, here: res.here, recordedS: res.duration, startS: a, cropped: true }); }
     }
     // White phase noise fills both bands in a known ratio, so the quiet 18-40 Hz
@@ -686,7 +719,9 @@ hrScore: 0.70, minSnr: 2.5, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCover
     res.hr = H.n >= 5 ? H.hr : 60 * rate / track.T0;
     res.score = res.explained + res.strength;
     const machine = res.periodCv < (res.strength > 0.9 ? o.minCvStrong : o.minCv); // no living heart is this regular
-    res.hrOk = res.score >= o.hrScore && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine;
+    // In a short piece a faint heartbeat needs a much clearer rhythm: chance rhythms on a real phone reached 0.83
+    const need = res.snr < o.strongSnr && res.duration < 40 ? Math.max(o.hrScore, o.weakScoreShort) : o.hrScore;
+    res.hrOk = res.score >= need && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine;
     res.hrvOk = res.hrOk && res.score >= o.hrvScore && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage && H.n >= o.hrvBeats && res.duration >= o.hrvSeconds && res.jumps <= o.hrvJumps;
     res.hrv = H; res.ok = res.hrOk;
     if (!res.hrOk) reasons.push(machine ? 'machine-rhythm' : res.snr < o.minSnr ? 'no-motion' : 'weak-heartbeat');

@@ -57,7 +57,7 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 <div class="band"><div class="wrap top">
   <div>
     <h1>Echo heart reading</h1>
-    <p style="margin-top:12px" id="lead">Prop the phone upright 15 to 30 cm from your chest, screen facing you. Volume at 80%, Bluetooth off. Sit back, breathe normally and stay still for 2 minutes.</p>
+    <p style="margin-top:12px" id="lead">Lay the phone flat at chest height, for example on a stack of books, with the charging end pointing at your chest, 10 to 15 cm away. Unplug the cable. Media volume at maximum, Bluetooth off. Breathe normally and stay still for 2 minutes.</p>
     <div class="live" id="live" hidden><b id="liveHr">--</b><span id="liveNote">beats per minute, settling</span></div>
     <p id="status" role="status" aria-live="polite" style="min-height:3.1em;color:var(--on);font-weight:500"></p>
     <div class="bar" id="barBox" hidden style="margin-bottom:16px"><i id="bar"></i></div>
@@ -66,15 +66,15 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
     </div>
   </div>
   <div class="stage">
-    <svg id="scene" viewBox="0 0 480 300" role="img" aria-label="Phone propped on a table, sending sound to a seated person's chest 15 to 30 centimetres away">
+    <svg id="scene" viewBox="0 0 480 300" role="img" aria-label="Phone lying flat at chest height, its charging end pointing at a seated person's chest 10 to 15 centimetres away">
       <path d="M0 250H480" stroke="#f6cfd6" stroke-width="2"/>
-      <path d="M52 250l26-62 8 62z" fill="#a83a55"/>
-      <rect x="82" y="112" width="20" height="138" rx="6" fill="#fff" transform="rotate(-6 92 250)"/>
-      <g fill="none" stroke="#ffb38a" stroke-width="5" stroke-linecap="round"><path class="wave" d="M136 138q20 34 0 68"/><path class="wave" d="M160 126q28 46 0 92"/><path class="wave" d="M184 114q36 58 0 116"/></g>
+      <g fill="#a83a55"><rect x="52" y="226" width="150" height="22" rx="3"/><rect x="60" y="202" width="138" height="22" rx="3"/><rect x="54" y="180" width="148" height="20" rx="3"/></g>
+      <rect x="66" y="163" width="138" height="15" rx="6" fill="#fff"/>
+      <g fill="none" stroke="#ffb38a" stroke-width="5" stroke-linecap="round"><path class="wave" d="M218 152q12 18 0 36"/><path class="wave" d="M236 142q18 28 0 56"/><path class="wave" d="M254 132q24 38 0 76"/></g>
       <path d="M330 250c-22-30-44-54-42-88 2-32 22-46 50-52l6-22c-22-10-30-28-26-48 5-24 24-34 46-32 28 2 42 22 38 48-3 18-10 28-18 36l4 20c36 10 56 44 60 138z" fill="#f6cfd6"/>
       <path d="M326 164c-7-11-24-5-20 8 3 9 12 15 20 21 8-6 17-12 20-21 4-13-13-19-20-8z" fill="#c21f4b"/>
-      <path d="M112 268H288M112 262v12M288 262v12" stroke="#ffb38a" stroke-width="2"/>
-      <text x="200" y="291" text-anchor="middle" fill="#fff" font-size="17" font-weight="600" font-family="Figtree,sans-serif">15 to 30 cm</text>
+      <path d="M206 268H288M206 262v12M288 262v12" stroke="#ffb38a" stroke-width="2"/>
+      <text x="247" y="291" text-anchor="middle" fill="#fff" font-size="17" font-weight="600" font-family="Figtree,sans-serif">10 to 15 cm</text>
     </svg>
     <canvas id="scope" hidden></canvas>
   </div>
@@ -118,10 +118,15 @@ summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weig
 </section>
 </main>
 
-<script src="echo-core.js?v=0.3.0"></script>
-<script src="session-file.js?v=0.3.0"></script>
+<script src="echo-core.js?v=0.4.0"></script>
+<script src="session-file.js?v=0.4.0"></script>
 <script>
-{
+// A part that did not arrive (weak connection): load the page again, at most twice
+if (!window.EchoCore || !window.SessionFile) {
+  let n = 2; try { n = +sessionStorage.getItem("retry") || 0; sessionStorage.setItem("retry", n + 1); } catch (e) {}
+  if (n < 2) setTimeout(() => location.reload(), 1500); else { document.getElementById("status").textContent = "The page did not load completely. Check the internet connection and refresh."; document.getElementById("start").disabled = true; }
+} else {
+  try { sessionStorage.removeItem("retry"); } catch (e) {}
 const $ = i => document.getElementById(i), el = (t, x, c) => { const e = document.createElement(t); if (x != null) e.textContent = x; if (c) e.className = c; return e; };
 // Phone speakers fade at the top of the range, so there are lower, audible bands to fall back on
 const BANDS = { hi: [17500, 21000], lo: [15000, 18500], mid: [12000, 15500], low: [9000, 12500] };
@@ -136,7 +141,7 @@ function dropWorker() { if (worker) worker.terminate(); worker = false; for (con
 const local = a => EchoCore.analyze(a.audio, EchoCore.makeProbe(a.probe), a.options);
 function analyse(audio, probe, options) {
   const args = { audio, probe, options };
-  if (worker === null) { try { worker = new Worker('worker.js?v=0.3.0'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
+  if (worker === null) { try { worker = new Worker('worker.js?v=0.4.0'); worker.onmessage = e => settle(e.data.id, j => e.data.error ? j.no(new Error(e.data.error)) : j.ok(e.data.res)); worker.onerror = e => { e.preventDefault(); dropWorker(); }; } catch (e) { worker = false; } }
   if (!worker) return sleep(30).then(() => local(args));
   return new Promise((ok, no) => { const id = ++jobId; jobs.set(id, { ok, no, args, t: setTimeout(dropWorker, 90000) }); worker.postMessage({ id, ...args }); });
 }
@@ -226,7 +231,7 @@ async function measure() {
     for (let s = 5; s > 0; s--) { say('Sound check passed. Settle and stay still, starting in ' + s + '\u2026'); await sleep(1000); check(); }
     const fs = a.ctx.sampleRate, from = a.count; let need = sec * fs, gone = 0, shownAt = 0; const when = new Date();
     $('scene').style.display = 'none'; $('scope').hidden = $('live').hidden = $('barBox').hidden = false; $('liveHr').textContent = '--'; $('liveNote').textContent = 'beats per minute, settling'; say('Reading. Breathe normally and stay still.' + (link.name === 'hi' ? ' The sound is very high, so hearing nothing is normal.' : ' The high tone you may hear is normal.'));
-    let busy = false, next = from + 12 * fs, seen = a.count, tSeen = performance.now(); scope(null);
+    let before = NaN, busy = false, next = from + 12 * fs, seen = a.count, tSeen = performance.now(); scope(null);
     while (a.count - from < need) {
       check(); if (a.count > seen) { seen = a.count; tSeen = performance.now(); } else if (performance.now() - tSeen > 5000) throw new Stop('The microphone stopped sending sound. Close other audio apps and try again.');
       $('bar').style.width = 100 * (a.count - from) / need + '%';
@@ -235,9 +240,10 @@ async function measure() {
         analyse(take(a, Math.max(from, to - 20 * fs), to), link.cfg, { mustBeThereNow: true }).then(r => {
           if (run !== me) return; const away = ['nobody', 'too-far'].includes(r.reasons[0]); scope(away ? null : r);
           // Never leave an old number on screen: gone at once when nobody is there, after 6 s when the heartbeat is unclear
-          if (r.hrOk) { $('liveHr').textContent = num(r.hr); $('liveNote').textContent = 'beats per minute, live estimate'; shownAt = to; }
+          const same = r.hrOk && Math.abs(r.hr - before) <= 8; before = r.hrOk ? r.hr : NaN; // one estimate alone can be wrong: show it when the next one agrees
+          if (same) { $('liveHr').textContent = num(r.hr); $('liveNote').textContent = 'beats per minute, live estimate'; shownAt = to; }
           else if (away || to - shownAt > 6 * fs) $('liveHr').textContent = '--';
-          if (!r.hrOk) $('liveNote').textContent = away ? 'nobody in front of the phone' : 'looking for a clear heartbeat';
+          if (!same) $('liveNote').textContent = away ? 'nobody in front of the phone' : 'looking for a clear heartbeat';
           gone = away ? gone + 1 : 0; if (gone >= 3) need = Math.min(need, to - from); // left: stop, and judge only the part with a person
         }).catch(e => console.error(e)).finally(() => { busy = false; next = a.count + 3 * fs; });
       }
@@ -284,7 +290,7 @@ function drawCharts() {
 const WHY = {
   'too-short': 'The recording is too short. Record at least 30 seconds.', 'no-probe': 'The microphone did not hear the test sound clearly. Raise the volume or change the speaker channel.',
   'nobody': 'Nobody was detected in front of the phone, so there is no reading.', 'left': 'You were in front of the phone for too short a time. Stay in place for the full 2 minutes.',
-  'too-far': 'Nothing was moving within reach of the phone. Move it to 15 to 30 cm from your chest.', 'no-motion': 'No chest movement rose above the noise. Move closer and raise the volume.',
+  'too-far': 'Nothing was moving within reach of the phone. Move it to 10 to 15 cm from your chest, charging end towards you.', 'too-close': 'The phone was too close to your chest. Move it to 10 to 15 cm.', 'no-motion': 'The echo from your chest was too weak. Move the phone closer, 10 to 15 cm, with the charging end towards you.',
   'no-rhythm': 'No repeating heartbeat was found. Aim at the middle of the chest and stay still.', 'weak-heartbeat': 'The heartbeat was too faint to trust. Move a little closer, wear one thin layer, lean back and stay still.',
   'machine-rhythm': 'The rhythm is too regular to be a heart. Check for a fan or another moving object nearby.', 'few-beats': 'Heart rate is usable. HRV needs a full minute without leaving or interruption.',
   'hrv-quality': 'Heart rate is usable, but too many beats were unclear for a reliable HRV. Stay stiller or move closer.' };
