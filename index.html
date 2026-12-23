@@ -342,12 +342,20 @@ $('save').onclick = async () => {
 const canSend = f => { try { return !!navigator.canShare && navigator.canShare({ files: [f] }); } catch (e) { return false; } };
 const sendType = window.claude ? null : [['zip', 'application/zip'], ['wav', 'audio/wav']].find(([x, type]) => canSend(new File(['x'], 'a.' + x, { type })));
 $('share').hidden = !sendType;
+// Phones only open the share sheet right after a tap, so the file is made first. If making it took
+// too long for this phone, it is kept and the next tap sends it at once.
+let ready = null;
 $('share').onclick = async () => {
-  if (!last) return; const m = $('saveMsg');
+  if (!last) return; const m = $('saveMsg'), key = [$('subj').value, $('notes').value, $('refHr').value, $('refRR').value].join('|');
   try {
-    const [x, type] = sendType, { name, blob } = sessionBlob(), data = x === 'zip' ? blob : SessionFile.wavEncode(last.audio, last.info.probe.fs, { ...last.info, person: $('subj').value.trim(), notes: $('notes').value.trim(), averageHr: parseFloat($('refHr').value) || null });
-    await navigator.share({ files: [new File([data], name + '.' + x, { type })] }); m.textContent = 'Sent to the app you chose.';
-  } catch (e) { m.textContent = e.name === 'AbortError' ? 'Not sent.' : 'Sending did not work here. Use Save recording, then attach the file to a message.'; }
+    if (!ready || ready.of !== last || ready.key !== key || ready.cmp !== last.compare) {
+      const [x, type] = sendType, { name, blob } = sessionBlob(), data = x === 'zip' ? blob : SessionFile.wavEncode(last.audio, last.info.probe.fs, { ...last.info, person: $('subj').value.trim(), notes: $('notes').value.trim(), averageHr: parseFloat($('refHr').value) || null });
+      ready = { of: last, key, cmp: last.compare, file: new File([data], name + '.' + x, { type }) };
+    }
+    await navigator.share({ files: [ready.file] }); m.textContent = 'Sent to the app you chose.';
+  } catch (e) {
+    m.textContent = e.name === 'AbortError' ? 'Not sent.' : e.name === 'NotAllowedError' ? 'The file is ready now. Tap Send recording once more, or use Save recording.' : 'Sending did not work here (' + e.name + '). Use Save recording, then attach the file to a message.';
+  }
 };
 $('open').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f || run) return;
