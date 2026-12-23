@@ -245,7 +245,7 @@ async function measure() {
     }
     need = Math.floor(Math.min(need, a.count - from)); const audio = take(a, from, from + need), info = { recordedAt: when.toISOString(), probe: link.cfg, band: link.name, linkSnrDb: link.snr, capture: a.path, track: a.settings, userAgent: navigator.userAgent, speaker: link.side, checks: a.checks };
     closeAudio(a); a = null; say('Finding each heartbeat\u2026');
-    const res = await analyse(audio, link.cfg); check(); last = { audio, info, res, compare: null }; show();
+    const res = await analyse(audio, link.cfg); if (me.abort === 'Reading stopped.') throw new Stop(me.abort); last = { audio, info, res, compare: null }; show();
   } catch (e) {
     const msg = e instanceof Stop ? e.message : 'Something went wrong: ' + e.message; say(msg); if (!(e instanceof Stop)) console.error(e);
     if (a && a.count && me.abort !== 'Reading stopped.') { const c = a.checks[a.checks.length - 1], keep = Math.min(a.count, 150 * a.ctx.sampleRate); showFailure({ audio: take(a, a.count - keep, a.count), failed: msg, info: { recordedAt: new Date().toISOString(), probe: { fs: a.ctx.sampleRate, f1: BANDS[c ? c.name : 'hi'][0], f2: BANDS[c ? c.name : 'hi'][1], level: c ? c.level : 0.8 }, audioStartsAtSample: a.count - keep, checks: a.checks, capture: a.path, track: a.settings, contextState: a.ctx.state, outputLatency: a.ctx.outputLatency, userAgent: navigator.userAgent } }); }
