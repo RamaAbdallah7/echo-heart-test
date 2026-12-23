@@ -11,7 +11,7 @@
   else root.EchoCore = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const C_AIR = 343; // m/s near 20 C
   const N = 512; // probe period in samples (93.75 frames/s at 48 kHz)
   const TAU = 2 * Math.PI;
@@ -603,13 +603,36 @@
     return { n: nn.length, meanIbi: m, hr: 60000 / m, sdnn: sd, rmssd: c ? Math.sqrt(d2 / c) : NaN, pnn50: c ? 100 * p / c : NaN, pairs: c };
   }
 
+  // ---------- second opinion ----------
+  /** Breathing is slow and smooth, a heartbeat is short and sharp. So look only at the
+   *  sharpness of the movement and ask whether it pulses at the proposed heart rate.
+   *  (a) magnitude of the second derivative of the complex echo (cf. Kyoto Univ. 2025,
+   *      10.1109/ACCESS.2025.3575932); (b) short-time power over 0.4 s (cf. Han et al.
+   *      2023, 10.3390/s23156681) of the 8-20 Hz band. Unlike the main method this
+   *  never uses the 1-8 Hz waveform. Returns the correlation at the proposed period
+   *  and the best one anywhere, for the better of the two measures. */
+  function secondOpinion(taps, rate, T0, o) {
+    const M = taps[0].zr.length, E = taps.map(t => { const a = bandpass(t.zr, rate, 0.25, 3), b = bandpass(t.zi, rate, 0.25, 3); let e = 0; for (let i = 0; i < M; i++) e += a[i] * a[i] + b[i] * b[i]; return e; });
+    const best = E.map((e, i) => [e, i]).sort((a, b) => b[0] - a[0]).slice(0, 4).map(x => taps[x[1]]);
+    const lo = Math.floor(rate * 60 / o.maxBpm), hi = Math.ceil(rate * 60 / o.minBpm), box = (x, h) => { const c = new Float64Array(M + 1), y = new Float64Array(M); for (let i = 0; i < M; i++) c[i + 1] = c[i] + x[i]; for (let i = 0; i < M; i++) { const a = Math.max(0, i - h), b = Math.min(M, i + h + 1); y[i] = (c[b] - c[a]) / (b - a); } return y; };
+    const sharp = t => { const a = bandpass(t.zr, rate, 0, 12), b = bandpass(t.zi, rate, 0, 12), y = new Float64Array(M); for (let i = 2; i < M - 2; i++) y[i] = Math.hypot(a[i + 2] - 2 * a[i] + a[i - 2], b[i + 2] - 2 * b[i] + b[i - 2]); const l = box(y.map(v => v * v), Math.round(rate)); return bandpass(y.map((v, i) => v / Math.sqrt(l[i] + 1e-30)), rate, 0.7, 6); };
+    const power = t => { const a = bandpass(t.zr, rate, 8, 20), b = bandpass(t.zi, rate, 8, 20), y = box(a.map((v, i) => v * v + b[i] * b[i]), Math.round(0.2 * rate)); return bandpass(y.map(v => Math.log(v + 1e-30)), rate, 0.7, 5); };
+    let out = { at: 0, top: 0, hr: NaN };
+    for (const f of [sharp, power]) {
+      const R = new Float64Array(hi + 1); for (const t of best) { const y = f(t), c = acf(y, 0, M, lo, hi); for (let l = lo; l <= hi; l++) R[l] += c[l] / best.length; }
+      let k = lo; for (let l = lo; l <= hi; l++) if (R[l] > R[k]) k = l; let at = -1; for (let l = Math.max(lo, Math.floor(T0 * 0.95)); l <= Math.min(hi, Math.ceil(T0 * 1.05)); l++) at = Math.max(at, R[l]);
+      if (at > out.at) out = { at, top: R[k], hr: 60 * rate / k };
+    }
+    return out;
+  }
+
   // ---------- full analysis ----------
   const DEFAULTS = {
     minBpm: 42, maxBpm: 150, rMin: 0.08, rMax: 0.45, rLook: 0.60, rStep: 0.02, gate: 0.08, keep: 0.7,
     beatLo: 1.0, beatHi: 8,
     minBeatQ: 0.5, relBeatQ: 0.8,
     // Acceptance limits, set from the empty-room and breathing-only tests
-hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.7, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
+hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, liveAgree: 0.8, liveAgreeMin: 0.1, vetoMin: 0.25, vetoShare: 0.6, hrCoverage: 0.6, hrvScore: 0.75, hrvQ: 0.7, hrvCoverage: 0.7, hrvBeats: 40, minCv: 0.006, minCvStrong: 0.01,
     // Presence limits: empty rooms stay below ratio 4.1, people measured 15 and up (breath held: 4.5 to 200)
     // HRV also needs a full minute, and few beat-to-beat jumps above 20% (the usual sign of misplaced beats)
     hrSeconds: 25, hrvSeconds: 55, hrvJumps: 0.05,
@@ -718,10 +741,14 @@ hrScore: 0.70, minSnr: 2.5, strongSnr: 20, weakScoreShort: 0.9, hrCoverage: 0.6,
     H.rmssdRaw = H.rmssd; H.sdnnRaw = H.sdnn; H.rmssd = fixv(H.rmssd, 6); H.sdnn = fixv(H.sdnn, 2);
     res.hr = H.n >= 5 ? H.hr : 60 * rate / track.T0;
     res.score = res.explained + res.strength;
+    res.second = secondOpinion(T.taps.filter(t => t.range <= o.rMax + 1e-9), rate, 60 * rate / res.hr, o);
     const machine = res.periodCv < (res.strength > 0.9 ? o.minCvStrong : o.minCv); // no living heart is this regular
     // In a short piece a faint heartbeat needs a much clearer rhythm: chance rhythms on a real phone reached 0.83
     const need = res.snr < o.strongSnr && res.duration < 40 ? Math.max(o.hrScore, o.weakScoreShort) : o.hrScore;
-    res.hrOk = res.score >= need && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine;
+    // A live number comes from a short piece, so the second method must agree with it. A full
+    // recording is refused only when the second method clearly points to another rate.
+    const S2 = res.second, doubt = o.mustBeThereNow ? S2.at < o.liveAgreeMin || S2.at < o.liveAgree * S2.top : S2.top >= o.vetoMin && S2.at < o.vetoShare * S2.top;
+    res.hrOk = res.score >= need && res.snr >= o.minSnr && res.coverage >= o.hrCoverage && !machine && !doubt;
     res.hrvOk = res.hrOk && res.score >= o.hrvScore && res.beatQ >= o.hrvQ && res.coverage >= o.hrvCoverage && H.n >= o.hrvBeats && res.duration >= o.hrvSeconds && res.jumps <= o.hrvJumps;
     res.hrv = H; res.ok = res.hrOk;
     if (!res.hrOk) reasons.push(machine ? 'machine-rhythm' : res.snr < o.minSnr ? 'no-motion' : 'weak-heartbeat');
